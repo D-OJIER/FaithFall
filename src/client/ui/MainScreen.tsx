@@ -7,6 +7,7 @@ import { HexMap } from './HexMap';
 import { fmt, fmtPeople, neighbourIds } from './hex';
 import { art } from '../art';
 import { Icon } from './Icon';
+import { ChampionSheet, EndDaySheet } from './Champions';
 import {
   AscendantSheet, ChronicleSheet, DigSheet, EndCard, EnvoySheet, LibrarySheet, ProphecySheet, RegionSheet,
 } from './Sheets';
@@ -19,7 +20,9 @@ type Panel =
   | { kind: 'me' }
   | { kind: 'end' }
   | { kind: 'envoy' }
-  | { kind: 'library'; tab: 'annals' | 'shelves' | 'boards' | 'scripture' }
+  | { kind: 'champion' }
+  | { kind: 'endday' }
+  | { kind: 'library'; tab: 'annals' | 'shelves' | 'boards' | 'scripture' | 'champions' }
   | null;
 
 export const MainScreen = ({ state, reload }: { state: StateResponse; reload: () => Promise<void> }) => {
@@ -110,6 +113,7 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
   const markers = [
     ...(state.season?.lairRegion !== null && state.season?.lairRegion !== undefined ? [{ id: state.season.lairRegion, glyph: '☠︎', color: '#5d2b72' }] : []),
     ...(state.season?.sourceRegion !== null && state.season?.sourceRegion !== undefined ? [{ id: state.season.sourceRegion, glyph: '◉', color: '#5d2b72' }] : []),
+    ...(me.champion ? [{ id: me.champion.home, glyph: me.champion.line === 'hero' ? '⚔︎' : '✚︎', color: '#A8322D' }] : []),
   ];
 
   const playsLeft = me.maxPlays - me.played.length;
@@ -139,10 +143,20 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
           <span className={`step ${playsLeft <= 0 ? 'done' : ''}`}>Cards {me.played.length}/{me.maxPlays}</span>
           <span className={`step ${me.digsLeft <= 0 ? 'done' : ''}`} onClick={() => toast('Tap a ruin (broken stones) on the map to dig.')}><Icon name="dig" size={14} /> Digs {3 - me.digsLeft}/3</span>
           <span className={`step ${me.prophecy ? 'done' : ''}`} onClick={() => setPanel({ kind: 'prophecy' })}><Icon name="prophecy" size={14} /> Prophecy</span>
-          <span className={`step ${allDone ? 'done' : ''}`} onClick={() => setPanel({ kind: 'end' })}>Share</span>
+          <span className={`step ${me.champion ? 'done' : ''}`} onClick={() => setPanel({ kind: 'champion' })}><Icon name="old-one" size={14} /> {me.champion ? me.champion.name : 'Champion'}</span>
+          <span className={`step ${me.ready ? 'done' : ''}`} style={!me.ready && allDone ? { borderColor: 'var(--vermilion)', color: 'var(--vermilion)' } : undefined}
+            onClick={() => setPanel({ kind: 'endday' })}>{me.ready ? 'Day ended' : 'End day'}</span>
+          {me.ready && <span className="step" onClick={() => setPanel({ kind: 'end' })}>Share</span>}
           <span className="step" onClick={() => setPanel({ kind: 'library', tab: 'annals' })}><Icon name="library" size={14} /> Library</span>
           {state.season && !state.season.outcome && <span className="step" style={{ borderColor: 'var(--violet)', color: 'var(--violet)' }} onClick={() => setPanel({ kind: 'chronicle' })}>Omens</span>}
         </div>
+        {me.ready && !selected && (
+          <div style={{ position: 'absolute', left: 8, right: 8, bottom: 8, zIndex: 3 }} className="panel">
+            <div style={{ padding: 8, fontSize: 13 }}>
+              Your day is ended{me.decree ? <> and your decree waits: <i>“{me.decree}”</i></> : ''}. History leaps at 14:00 UTC.
+            </div>
+          </div>
+        )}
         {fading && (
           <div style={{ position: 'absolute', left: 8, right: 8, bottom: 8, zIndex: 3 }} className="panel">
             <div style={{ padding: 8, fontSize: 13 }} className="violet">
@@ -170,7 +184,7 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
       <div className="tray">
         {me.hand.map((h) => {
           const def = CARDS[h.id];
-          const used = me.played.includes(h.id) || (playsLeft <= 0);
+          const used = me.played.includes(h.id) || playsLeft <= 0 || me.ready;
           return (
             <button key={h.id} className={`card ${selected === h.id ? 'selected' : ''} ${used ? 'used' : ''}`} disabled={busy || used}
               onClick={() => pickCard(h.id)} aria-label={`${def.name}, ${h.cost} Trust`}>
@@ -199,6 +213,8 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
       {panel?.kind === 'envoy' && (
         <EnvoySheet state={state} onClose={() => { setPanel(null); setSelected(null); }} onSend={(to, text) => void play('envoy', null, { to, text })} />
       )}
+      {panel?.kind === 'champion' && <ChampionSheet state={state} onClose={() => setPanel(null)} reload={reload} openHall={() => setPanel({ kind: 'library', tab: 'champions' })} />}
+      {panel?.kind === 'endday' && <EndDaySheet state={state} onClose={() => setPanel(null)} reload={reload} openShare={() => setPanel({ kind: 'end' })} />}
       {panel?.kind === 'library' && <LibrarySheet start={panel.tab} me={me} onClose={() => setPanel(null)} reload={reload} />}
     </div>
   );

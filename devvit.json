@@ -1,6 +1,6 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
-  "name": "faithfall",
+  "name": "faithfall-origin",
   "post": {
     "dir": "dist/client",
     "entrypoints": {
@@ -22,6 +22,12 @@
     "reddit": {
       "enable": true,
       "scope": "user"
+    },
+    "http": {
+      "enable": true,
+      "domains": [
+        "openrouter.ai"
+      ]
     }
   },
   "menu": {
@@ -68,11 +74,33 @@
       "daily-leap": {
         "endpoint": "/internal/cron/daily-leap",
         "cron": "0 14 * * *"
+      },
+      "leap-retry": {
+        "endpoint": "/internal/cron/leap-retry"
       }
     }
   },
   "scripts": {
     "dev": "vite build --watch",
     "build": "vite build"
+  },
+  "dev": {
+    "subreddit": "faithfall_origin_dev"
+  },
+  "settings": {
+    "global": {
+      "aiApiKey": {
+        "type": "string",
+        "label": "OpenRouter API key",
+        "helpText": "Secret. Set with: npx devvit settings set aiApiKey",
+        "isSecret": true
+      },
+      "aiModels": {
+        "type": "string",
+        "label": "Free models (optional)",
+        "helpText": "Comma-separated OpenRouter model ids ending in :free, in order of preference. Leave empty to auto-discover free models. Non-free models are always refused.",
+        "defaultValue": ""
+      }
+    }
   }
 }

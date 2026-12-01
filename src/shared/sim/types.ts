@@ -130,6 +130,8 @@ export type Ascendant = {
   fadedAt: number; // leap of the last fall
   titles: string[];
   shrines: number[]; // ruin region ids claimed
+  /** The people's unique Legacy, born of the first decree at the end of the Cradle. */
+  legacy?: Legacy;
 };
 
 export type Artifact = {
@@ -203,6 +205,8 @@ export type WorldState = {
   recentLeaps: number[]; // years of the last leaps, most recent last
   seq: number; // id counter for artifacts and civs
   civs: Record<string, CivRecord>;
+  /** Living and dead champions of every bloodline (optional for worlds saved before bloodlines). */
+  champions?: Record<string, Champion>;
 };
 
 export type CivRecord = {
@@ -238,4 +242,54 @@ export type LeapResult = {
   newArtifacts: Artifact[];
   inbox: { asc: string; text: string }[];
   title: string;
+};
+
+// --- Bloodlines: champions ------------------------------------------------------
+export type StatName = 'might' | 'wisdom' | 'kindness' | 'faith' | 'cunning';
+export type ChampionStats = Record<StatName, number>;
+
+export type TraitId =
+  // the six visible traits from the spec
+  | 'fireborn' | 'oathkeeper' | 'seer' | 'ironblood' | 'silver-tongued' | 'cursed'
+  // hidden temperaments, revealed by deeds
+  | 'kind-hearted' | 'ambitious' | 'craven' | 'zealous' | 'treacherous' | 'prodigy' | 'wanderer' | 'melancholic';
+
+export type ChampionOrder = 'quest' | 'pilgrimage' | 'defend' | 'expedition';
+
+export type Champion = {
+  id: string;
+  ascendantId: string;
+  line: 'hero' | 'saint';
+  name: string;
+  epithet: string;
+  /** Player-given description, e.g. "a black horned lizard". */
+  description: string;
+  species: SpeciesId;
+  generation: number;
+  born: number; // world year
+  lifespan: number; // years
+  stats: ChampionStats;
+  potential: number; // hidden ceiling for any stat (40-100)
+  potentialRevealed: boolean;
+  traits: TraitId[]; // visible
+  hidden: TraitId[]; // not yet revealed
+  order: ChampionOrder | null;
+  orderTarget: number | null;
+  home: number; // region id
+  blessings: number;
+  deeds: string[];
+  alive: boolean;
+  died: number | null;
+  parentId: string | null;
+};
+
+// --- Legacies: the unique trait a people gets from its Ascendant's first decree ---------------
+export type LegacyEffect =
+  | 'fertile' | 'warlike' | 'devout' | 'persuasive' | 'wandering' | 'stubborn' | 'delving' | 'blessed' | 'long-lived';
+
+export type Legacy = {
+  name: string; // in the player's own spirit, e.g. "The Horned Vigil"
+  text: string; // one line of flavour
+  effect: LegacyEffect;
+  decree: string; // the words that made it
 };

@@ -4,6 +4,17 @@ import { purgeDeletedUsers } from '../core/game';
 
 export const cron = new Hono();
 
+// One-off retry scheduled by a failed leap (see runDailyLeap).
+cron.post('/leap-retry', async (c) => {
+  try {
+    const r = await runDailyLeap({ post: true });
+    console.log(r ? `leap retry ${r.world.leap}: ${r.years} years` : 'leap retry skipped');
+  } catch (e) {
+    console.error('leap retry failed', e);
+  }
+  return c.json({});
+});
+
 // Scheduled once a day at 14:00 UTC (devvit.json). Safe to retry: the leap is locked per number.
 cron.post('/daily-leap', async (c) => {
   try {

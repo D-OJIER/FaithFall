@@ -9,6 +9,8 @@ import {
   prophesy, requireUser, resolveDiscovery, shareMyth, vote, writeScripture,
 } from '../core/game';
 import { nextLeapAt } from '../core/leap';
+import { bless, hall, order, raise } from '../core/champions';
+import { endDay } from '../core/decrees';
 import { GameError, K, getArtifacts, loadWorld, numMap, readLog } from '../core/store';
 import { loadChronicle, meView, publicAsc, publicRegion, rollDay, seasonView } from '../core/view';
 import { civStats } from '../../shared/sim/rules';
@@ -89,7 +91,7 @@ const action = (path: string, fn: (b: Body) => Promise<unknown>) => {
 action('/onboard/draw', async (b) => draw(await requireUser(), b.redraw === true));
 action('/onboard/choose', async (b) =>
   choose(await requireUser(), { card: num(b.card) ?? -1, domain: str(b.domain) as Domain, name: str(b.name), epithet: str(b.epithet) }));
-action('/cradle/step', async (b) => cradleStep(await requireUser(), str(b.beat)));
+action('/cradle/step', async (b) => cradleStep(await requireUser(), str(b.beat), str(b.decree)));
 action('/ascend', async (b) => ascend(await requireUser(), num(b.region) ?? -1, str(b.scripture)));
 action('/play', async (b) => {
   const t = num(b.target);
@@ -109,6 +111,34 @@ action('/name-region', async (b) => nameRegion(await requireUser(), num(b.region
 action('/share', async () => shareMyth(await requireUser()));
 action('/myth', async () => myth(await requireUser()));
 action('/forget-me', async () => forgetMe(await requireUser()));
+
+// ---------- Bloodlines and the typed command ----------
+const STAT_NAMES = ['might', 'wisdom', 'kindness', 'faith', 'cunning'] as const;
+const ORDER_NAMES = ['quest', 'pilgrimage', 'defend', 'expedition'] as const;
+// End the day; the optional decree is interpreted only at the time-skip.
+action('/end-day', async (b) => endDay(await requireUser(), str(b.text)));
+action('/champion/raise', async (b) => raise(await requireUser(), {
+  line: b.line === 'saint' ? 'saint' : 'hero',
+  ...(str(b.name) ? { name: str(b.name) } : {}), ...(str(b.epithet) ? { epithet: str(b.epithet) } : {}), ...(str(b.description) ? { description: str(b.description) } : {}),
+}));
+action('/champion/bless', async (b) => {
+  const focus = Array.isArray(b.focus) ? STAT_NAMES.filter((s) => (b.focus as unknown[]).includes(s)) : [];
+  return bless(await requireUser(), num(b.intensity) ?? 1, focus);
+});
+action('/champion/order', async (b) => {
+  const o = ORDER_NAMES.find((x) => x === b.order);
+  if (!o) throw new GameError('Choose an order.');
+  return order(await requireUser(), o, num(b.target) ?? (str(b.target) || null));
+});
+
+api.get('/champions', async (c) => {
+  try {
+    const w = await loadWorld();
+    return c.json(w ? await hall(w) : []);
+  } catch (e) {
+    return fail(c, e);
+  }
+});
 
 api.get('/reliquary', async (c) => {
   try {

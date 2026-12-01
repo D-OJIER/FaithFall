@@ -7,6 +7,7 @@ import {
   strength, trustIncome, weightOf,
 } from './rules';
 import { botActions } from './bots';
+import { botChampions, championsAfterTicks, championsBeforeTicks, endLines, livingChampion } from './champions';
 import { seasonAfterLeap, seasonTick } from './season';
 import { chronicleTitle } from './chronicle';
 import type {
@@ -107,6 +108,7 @@ export const collapseCiv = (c: Ctx, asc: Ascendant, cause: string) => {
     lastRuin.ruinLayers[lastRuin.ruinLayers.length - 1]?.artifacts.push(book.id);
   }
   if (civ) civ.fellYear = c.w.year;
+  endLines(c, asc.id);
   asc.status = 'fading';
   asc.fadedAt = c.leapNo;
   asc.civId = null;
@@ -269,6 +271,7 @@ const applyAction = (c: Ctx, a: ActionCard) => {
       if (reg.owner !== WILD || reg.people <= 0 || reg.landing) break;
       let amt = 0.22 + c.rng.next() * 0.12;
       if (asc.species === 'duskwings') amt *= 1.5;
+      if (asc.legacy?.effect === 'persuasive') amt *= 1.3;
       if (reg.species === 'stonebound') amt *= 0.6;
       amt /= 1 + 0.5 * reg.tradition;
       reg.processes.push({ kind: 'convert', asc: asc.id, amount: amt, ticks: 5 });
@@ -420,6 +423,7 @@ const tickRegion = (c: Ctx, r: Region) => {
   let y = TERRAIN[r.terrain].yield;
   const watery = r.terrain === 'coast' || r.terrain === 'water';
   if (asc.domain === 'harvest') y *= 1.1;
+  if (asc.legacy?.effect === 'fertile') y *= 1.12;
   if (sp === 'tidefolk' && !watery) y *= 0.7;
   if (sp === 'mirefolk' && r.terrain !== 'swamp') y *= 0.8;
   if (sp === 'sylvan') y *= 0.8;
@@ -449,6 +453,7 @@ const tickRegion = (c: Ctx, r: Region) => {
   // Old civilizations slowly forget why they believe.
   const age = w.year - asc.foundedYear;
   if (age > 300) drift += 0.002 * ((age - 300) / 100);
+  if (asc.legacy?.effect === 'devout') drift *= 0.7;
   const used = c.drift.get(r.id) ?? 0;
   drift = Math.min(drift, Math.max(0, 0.08 - used));
   c.drift.set(r.id, used + drift);
@@ -514,6 +519,7 @@ const expandAndRaid = (c: Ctx, r: Region) => {
     let p = 0.1;
     if (r.species === 'humans') p *= 1.2;
     if (asc.inspire > 0) p += 0.15;
+    if (asc.legacy?.effect === 'wandering') p *= 1.25;
     if (c.rng.chance(p)) {
       const sea = asc.domain === 'sea' || r.species === 'tidefolk';
       const targets = nbs.filter((n) => (n.owner === WILD || n.owner === RUIN) && !n.landing && !n.fog && canSettle(r.species, n.terrain, sea)
@@ -541,12 +547,14 @@ const expandAndRaid = (c: Ctx, r: Region) => {
     const victim = w.ascendants[n.owner];
     if (!victim || victim.protectedUntil > c.leapNo) continue;
     if (n.species === 'mirefolk' && n.terrain === 'swamp') continue;
+    const guard = livingChampion(w, victim.id);
+    if (guard && guard.home === n.id && guard.traits.includes('oathkeeper')) continue;
     if (r.might < n.might + 20) continue;
     const p = r.species === 'emberkin' ? 0.15 : 0.1;
     if (!c.rng.chance(p / 2)) continue;
     const def = SPECIES[n.species].counteredBy === r.species ? 1.5 : 1;
-    const atk = strength(r, false) * def;
-    const dfn = strength(n, true) * TERRAIN[n.terrain].defence * (SPECIES[r.species].counteredBy === n.species ? 1.5 : 1);
+    const atk = strength(r, false) * def * (asc.legacy?.effect === 'warlike' ? 1.15 : 1);
+    const dfn = strength(n, true) * TERRAIN[n.terrain].defence * (SPECIES[r.species].counteredBy === n.species ? 1.5 : 1) * (victim.legacy?.effect === 'warlike' ? 1.15 : victim.legacy?.effect === 'stubborn' ? 1.2 : 1);
     if (atk <= dfn) continue;
     n.people *= 0.85;
     n.food = Math.max(0, n.food - 20);
@@ -606,7 +614,10 @@ export const runLeap = (input: LeapInput): LeapResult => {
   // Old Ones choose, then all queued actions start their processes.
   const actions = [...input.actions, ...(w.kind === 'shared' ? botActions(c) : [])];
   for (const a of actions) applyAction(c, a);
+  if (w.kind === 'shared') botChampions(c);
+  championsBeforeTicks(c);
   for (let t = 0; t < ticks; t++) tick(c);
+  championsAfterTicks(c, years);
 
   // Great Age: every ruin sinks one layer deeper
   if (years >= 300) for (const r of w.regions) if (r.ruinLayers.length) r.buried = Math.min(5, r.buried + 1);

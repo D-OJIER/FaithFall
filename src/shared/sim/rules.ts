@@ -66,6 +66,7 @@ export const trustIncome = (w: WorldState, ascId: string): number => {
   let base = 3 + 1.5 * regs.reduce((a, r) => a + r.people * (3 * r.belief.devoted + r.belief.faithful), 0);
   const upkeep = Math.max(0, regs.length - 4) * weightOf(w, ascId);
   base -= upkeep;
+  if (asc.legacy?.effect === 'blessed') base *= 1.1;
   return Math.max(3, Math.round(base));
 };
 

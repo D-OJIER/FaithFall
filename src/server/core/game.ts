@@ -1,15 +1,20 @@
 // Player actions. Each validates against the current world; card plays are queued for the next leap.
 import { context, reddit, redis } from '@devvit/web/server';
-import { CARDS, DOMAIN_IDS, LEAPS, LORE_DUST, RARITY_START, SPECIES, cleanText, genArtifactName } from '../../shared/sim/data';
+import {
+  CARDS, DOMAIN_IDS, FIRST_LEAP_YEARS, LEAPS, LEGACIES, LORE_DUST, RARITY_START, SPECIES, cleanText, genArtifactName,
+} from '../../shared/sim/data';
 import { CRADLE_DARK, CRADLE_RUIN, CRADLE_WILD, createCradle, starryDraw } from '../../shared/sim/cradle';
 import { discoverLair, discoverSource, makeArtifact, makeCtx, returnAscendant, runLeap, twilightNear } from '../../shared/sim/engine';
 import { canSettle, foundCiv, hexDistance, neighbours, newAscendant, raiseRing } from '../../shared/sim/map';
-import { mythLine } from '../../shared/sim/chronicle';
+import { headlines, mythLine } from '../../shared/sim/chronicle';
+import { livingChampion, publicChampion, raiseChampion } from '../../shared/sim/champions';
+import type { PublicChampion } from '../../shared/sim/champions';
 import { Rng, hashStr } from '../../shared/sim/rng';
-import { cardCost, dayOf, isAscOwner, ownedRegions, scaled, touchesOwn, unlockedCards, weightOf } from '../../shared/sim/rules';
+import { cardCost, civStats, dayOf, isAscOwner, ownedRegions, scaled, touchesOwn, unlockedCards, weightOf } from '../../shared/sim/rules';
 import type { ActionCard, Artifact, CardId, Domain, LeapName, WorldState } from '../../shared/sim/types';
 import { HOLLOW, RUIN, WASTE, WILD } from '../../shared/sim/types';
-import type { CradleView, DigResult, PlayerRecord } from '../../shared/api';
+import type { CivSnapshot, CradleView, DigResult, FirstLeapView, PlayerRecord } from '../../shared/api';
+import { interpretFirstDecree } from './ai';
 import {
   GameError, K, appendLog, assertNotLeaping, getArtifacts, getNum, getSalt, loadPlayer, loadWorld, mutateWorld,
   pushInbox, saveArtifacts, savePlayer, spendTrust,
@@ -42,7 +47,7 @@ const requireWorld = async () => {
   return w;
 };
 
-const requireJoined = async (s: Session) => {
+export const requireJoined = async (s: Session) => {
   const w = await requireWorld();
   let p = await getOrCreatePlayer(s);
   if (!p.ascId || p.stage !== 'joined' || !w.ascendants[p.ascId]) throw new GameError('You are not an Ascendant yet.');
@@ -50,7 +55,12 @@ const requireJoined = async (s: Session) => {
   return { w, p, asc: w.ascendants[p.ascId!]! };
 };
 
-const markPlayed = (w: WorldState, p: PlayerRecord) => {
+/** After a player ends their day, the day's interactions are closed until the time-skip. */
+export const assertAwake = (w: WorldState, p: PlayerRecord) => {
+  if (p.ready === w.leap) throw new GameError('You have ended your day. Your people await the time-skip.');
+};
+
+export const markPlayed = (w: WorldState, p: PlayerRecord) => {
   if (p.lastPlayedLeap === w.leap) return;
   p.streak = p.lastPlayedLeap === w.leap - 1 ? p.streak + 1 : 1;
   p.lastPlayedLeap = w.leap;
@@ -80,7 +90,7 @@ export const draw = async (s: Session, redraw: boolean) => {
   return p;
 };
 
-type CradleState = { world: WorldState; stage: number; relic: Artifact | null; rarity: string };
+type CradleState = { world: WorldState; stage: number; relic: Artifact | null; rarity: string; firstLeap?: FirstLeapView };
 
 const loadCradle = async (userId: string): Promise<CradleState | null> => {
   const raw = await redis.get(K.cradle(userId));
@@ -133,7 +143,7 @@ export const cradleView = async (s: Session): Promise<CradleView | null> => {
   const w = c.world;
   const asc = Object.values(w.ascendants)[0]!;
   const home = w.regions[0]!;
-  const shared = c.stage >= 4 ? await loadWorld() : null;
+  const shared = c.stage >= 5 ? await loadWorld() : null;
   return {
     stage: c.stage,
     regions: w.regions.map((r) => publicRegion(w, r, asc.id)),
@@ -143,10 +153,19 @@ export const cradleView = async (s: Session): Promise<CradleView | null> => {
     food: Math.round(home.food),
     year: w.year,
     landings: shared ? landingsFor(shared, c) : [],
+    firstLeap: c.firstLeap ?? null,
   };
 };
 
-export const cradleStep = async (s: Session, beat: string) => {
+const snapshot = (w: WorldState, ascId: string): CivSnapshot => {
+  const st = civStats(w, ascId);
+  return {
+    people: Math.round(st.people * 10) / 10, food: Math.round(st.food), might: Math.round(st.might),
+    devoted: Math.round(st.belief.devoted * 100), doubtful: Math.round(st.belief.doubtful * 100), regions: st.regions,
+  };
+};
+
+export const cradleStep = async (s: Session, beat: string, decree = '') => {
   const c = await loadCradle(s.userId);
   if (!c) throw new GameError('You are not in the Cradle.');
   const w = c.world;
@@ -187,6 +206,36 @@ export const cradleStep = async (s: Session, beat: string) => {
     step([{ ascendantId: asc.id, card: 'ward', target: 0 }], 5);
     c.world.regions[CRADLE_DARK]!.corruption = 45;
     c.stage = 4;
+  } else if (beat === 'century' && c.stage === 4) {
+    // The mandatory first decree, then the first time-skip: a century passes so the new Ascendant
+    // sees the consequences of their words before entering the shared world.
+    const words = cleanText(decree, 200);
+    if (!words || words.replace(/[^a-z]/gi, '').length < 8) throw new GameError('Your people await your first decree. Speak at least a few words (no rude words).');
+    const before = snapshot(c.world, asc.id);
+    const shared = await requireWorld();
+    const fd = await interpretFirstDecree(words, { peopleName: asc.civName, species: SPECIES[asc.species].name, domain: asc.domain });
+    // Legacy names are unique across the world.
+    const taken = new Set(Object.values(shared.ascendants).map((a) => a.legacy?.name.toLowerCase()).filter((n): n is string => !!n));
+    const legacy = { ...fd.legacy };
+    if (taken.has(legacy.name.toLowerCase())) legacy.name = `${legacy.name} of ${asc.name}`.slice(0, 48);
+    asc.legacy = legacy;
+    const r = step([], FIRST_LEAP_YEARS);
+    const live = c.world.ascendants[asc.id]!;
+    live.legacy = legacy;
+    const after = snapshot(c.world, asc.id);
+    // A champion the decree asked for is raised as the century closes, in their prime.
+    let champion: PublicChampion | null = null;
+    if (fd.champion && live.status !== 'fading' && !livingChampion(c.world, asc.id) && ownedRegions(c.world, asc.id).length) {
+      const ctx = makeCtx(c.world, `cradle-champion:${s.userId}`);
+      const ch = raiseChampion(ctx, asc.id, fd.champion);
+      ch.born = c.world.year - 20;
+      champion = publicChampion(c.world, ch);
+    }
+    c.firstLeap = {
+      years: FIRST_LEAP_YEARS, decree: words, story: fd.story, legacy, legacyText: LEGACIES[legacy.effect].text, source: fd.source,
+      before, after, headlines: headlines(r.events, 3), champion,
+    };
+    c.stage = 5;
   } else {
     throw new GameError('That is not the next step.');
   }
@@ -196,7 +245,7 @@ export const cradleStep = async (s: Session, beat: string) => {
 export const ascend = async (s: Session, regionId: number, scripture: string) => {
   const p = await getOrCreatePlayer(s);
   const c = await loadCradle(s.userId);
-  if (!c || c.stage < 4 || p.stage !== 'cradle') throw new GameError('Finish the Cradle first.');
+  if (!c || c.stage < 5 || p.stage !== 'cradle') throw new GameError('Finish the Cradle first: give your first decree and let the century pass.');
   const line = scripture ? cleanText(scripture, 80) : '';
   if (scripture && !line) throw new GameError('That scripture cannot be carved. Try other words.');
   const ascId = `p:${s.userId}`;
@@ -214,10 +263,18 @@ export const ascend = async (s: Session, regionId: number, scripture: string) =>
       species: cAsc.species, sigil: hashStr(ascId) % 12, scripture: line ?? '', joinedLeap: w.leap, userId: s.userId, username: s.username,
     });
     w.ascendants[ascId] = asc;
+    if (cAsc.legacy) asc.legacy = cAsc.legacy;
     const rng = new Rng(`${salt}:ascend:${ascId}`);
     foundCiv(w, asc, reg, 3, rng);
     reg.foodCap = RARITY_START[c.rarity as keyof typeof RARITY_START]?.foodCap ?? 100;
     reg.food = Math.min(reg.foodCap, 60);
+    // The champion raised by the first decree comes with their people.
+    const cradleChamp = livingChampion(c.world, ascId);
+    if (cradleChamp) {
+      const age = c.world.year - cradleChamp.born;
+      const id = `ch${w.seq++}`;
+      (w.champions ??= {})[id] = { ...cradleChamp, id, home: reg.id, born: w.year - age, deeds: [...cradleChamp.deeds, `Came out of the Cradle with ${asc.civName}.`] };
+    }
     // The Cradle becomes your first ruin in the shared world.
     const ctx = makeCtx(w, `${salt}:cradle-ruin:${ascId}`);
     const stone = makeArtifact(w, ctx.newArtifacts, asc, 'relic', 'the Cradle', ctx.rng, { name: `The Cradle-Stone of ${asc.name}` });
@@ -244,9 +301,13 @@ export const ascend = async (s: Session, regionId: number, scripture: string) =>
   if (c.relic) await redis.zAdd(K.reliquary(ascId), { score: Date.now(), member: c.relic.id });
   await redis.zAdd(K.players, { score: Date.now(), member: s.userId });
   const civId = (await loadWorld())?.ascendants[ascId]?.civId;
-  const line1 = `${outcome.asc.name}, ${outcome.asc.epithet}, descended upon ${outcome.region} with ${outcome.asc.civName}.`;
+  const legacyNote = outcome.asc.legacy ? ` Their Legacy: ${outcome.asc.legacy.name}.` : '';
+  const line1 = `${outcome.asc.name}, ${outcome.asc.epithet}, descended upon ${outcome.region} with ${outcome.asc.civName}.${legacyNote}`;
   await appendLog(K.annals, [line1 + (outcome.twilight ? ` The Old One ${outcome.twilight} entered its twilight.` : '')], 100_000_000 + outcome.leap * 1000 + 999);
-  if (civId) await appendLog(K.book(civId), [`Year ${outcome.year.toLocaleString('en-US')}. ${line1}`], 100_000_000 + outcome.leap * 1000);
+  if (civId) {
+    const first = c.firstLeap ? [`The first decree: “${c.firstLeap.decree}” ${c.firstLeap.story}`] : [];
+    await appendLog(K.book(civId), [...first, `Year ${outcome.year.toLocaleString('en-US')}. ${line1}`], 100_000_000 + outcome.leap * 1000);
+  }
   await redis.zAdd(K.extra(outcome.leap + 1), { score: 5, member: line1 });
   await redis.zIncrBy(K.scripture, ascId, 0);
   p.stage = 'joined';
@@ -262,6 +323,7 @@ export const ascend = async (s: Session, regionId: number, scripture: string) =>
 export const playCard = async (s: Session, body: { card: CardId; target: number | null; text?: string; to?: string }) => {
   await assertNotLeaping();
   const { w, p, asc } = await requireJoined(s);
+  assertAwake(w, p);
   const fading = asc.status === 'fading';
   const max = fading ? 1 : 2;
   if (p.played.length >= max) throw new GameError(`You can play ${max} card${max > 1 ? 's' : ''} a day.`);
@@ -331,6 +393,7 @@ export const playCard = async (s: Session, body: { card: CardId; target: number 
 export const dig = async (s: Session, regionId: number): Promise<DigResult> => {
   await assertNotLeaping();
   const { w, p, asc } = await requireJoined(s);
+  assertAwake(w, p);
   if (p.digs <= 0) throw new GameError('You have used your 3 digs today.');
   if (p.pending) throw new GameError('First decide what to do with the ruin you discovered.');
   const reg = w.regions[regionId];
@@ -339,7 +402,7 @@ export const dig = async (s: Session, regionId: number): Promise<DigResult> => {
   const rng = new Rng(`${salt}:dig:${asc.id}:${w.leap}:${p.digs}:${reg.id}`);
   const great = asc.domain === 'death' ? 0.05 : 0.03;
   const depth = 1 + 0.2 * reg.buried + (reg.owner === WASTE ? 0.5 : 0);
-  const artP = 0.17 * (reg.glowUntil >= w.leap ? 2 : 1) * depth;
+  const artP = 0.17 * (reg.glowUntil >= w.leap ? 2 : 1) * depth * (asc.legacy?.effect === 'delving' ? 1.25 : 1);
   const roll = rng.next();
   let outcome: DigResult['outcome'] = roll < great * depth ? 'great' : roll < great * depth + artP ? 'artifact' : roll < 0.55 ? 'fragment' : 'dust';
   p.digs--;
@@ -601,4 +664,3 @@ export const purgeDeletedUsers = async (limit = 25) => {
   await redis.set(K.purgeCursor, String(start + batch.length));
   return purged;
 };
-

@@ -1,7 +1,9 @@
 // Types shared by the client and server for the HTTP API.
 import type { StarCard } from './sim/cradle';
+import type { PublicChampion } from './sim/champions';
+export type { PublicChampion };
 import type {
-  Artifact, CardId, Domain, LeapName, RuinRealm, SeasonPhase, SpeciesId, Terrain,
+  Artifact, CardId, Domain, LeapName, Legacy, RuinRealm, SeasonPhase, SpeciesId, Terrain,
 } from './sim/types';
 
 export type Stage = 'new' | 'drawn' | 'cradle' | 'joined';
@@ -22,6 +24,8 @@ export type PlayerRecord = {
   prophecyStreak: number;
   pending: { regionId: number; artifactId: string } | null;
   joinedAt: number;
+  /** World leap on which the player ended their day (ready for the time-skip). */
+  ready?: number;
 };
 
 export type PublicRegion = {
@@ -117,6 +121,16 @@ export type MeView = {
   canReturn: boolean;
   reliquary: number;
   votedFor: string | null;
+  champion: PublicChampion | null;
+  /** Why a champion can't be raised right now (null = you can). */
+  canRaise: string | null;
+  championCosts: { raise: number; bless: [number, number, number]; orders: Record<string, number> | null };
+  /** Ended the day; waiting for the time-skip. */
+  ready: boolean;
+  decree: string | null;
+  /** What came of the decree left before the last time-skip. */
+  lastDecree: { decree: string; story: string; outcome: string; source: 'ai' | 'rules' } | null;
+  aiEnabled: boolean;
 };
 
 export type CradleView = {
@@ -128,6 +142,23 @@ export type CradleView = {
   food: number;
   year: number;
   landings: { id: number; name: string; terrain: Terrain; note: string }[];
+  /** The first time-skip (a century) that follows the mandatory first decree. */
+  firstLeap: FirstLeapView | null;
+};
+
+export type CivSnapshot = { people: number; food: number; might: number; devoted: number; doubtful: number; regions: number };
+
+export type FirstLeapView = {
+  years: number;
+  decree: string;
+  story: string;
+  legacy: Legacy;
+  legacyText: string;
+  source: 'ai' | 'rules';
+  before: CivSnapshot;
+  after: CivSnapshot;
+  headlines: string[];
+  champion: PublicChampion | null;
 };
 
 export type StateResponse = {
@@ -176,3 +207,5 @@ export type ChroniclePostData = {
   evil: { name: string; hp: number; maxHp: number } | null;
   omen: string | null;
 };
+
+export type HallEntry = PublicChampion;

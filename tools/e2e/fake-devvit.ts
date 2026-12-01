@@ -50,3 +50,10 @@ export const reddit = {
   async submitCustomPost(o: { title: string; postData?: unknown }) { if (JSON.stringify(o.postData).length > 2000) throw new Error('postData too big'); posts.push(o); return { id: 't3_' + posts.length }; },
   async submitComment(o: unknown) { comments.push(o); return { id: 't1_x' }; },
 };
+
+export const settingsStore: Record<string, string> = {};
+export const settings = {
+  async get<T>(name: string): Promise<T | undefined> { return settingsStore[name] as T | undefined; },
+};
+export const scheduled: unknown[] = [];
+export const scheduler = { async runJob(j: unknown) { scheduled.push(j); return 'job'; } };

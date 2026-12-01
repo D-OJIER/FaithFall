@@ -12,6 +12,7 @@ import { TERRAIN_STYLE, fmt, fmtPeople } from './hex';
 import { art } from '../art';
 import { Icon } from './Icon';
 import { BeliefBar, Sheet } from './Sheet';
+import { HallOfChampions } from './Champions';
 
 const ownerLabel = (r: PublicRegion, asc: PublicAsc | undefined) => {
   if (r.fog) return 'Unknown, lost in fog';
@@ -87,6 +88,14 @@ export const ChronicleSheet = ({ c, season, me, onClose, openAnnals, onPledged }
     <div className="display" style={{ textAlign: 'center', fontSize: 15 }}>{c.title}</div>
     <hr className="rule" />
     {c.headlines.map((h) => <div key={h} className="headline">{h}</div>)}
+    {me?.lastDecree && (
+      <div style={{ marginTop: 10, padding: 10, border: '1.5px solid var(--vermilion)', borderRadius: 6 }}>
+        <div className="smallcaps" style={{ fontSize: 12, color: 'var(--vermilion)' }}>Your decree</div>
+        <div><i>“{me.lastDecree.decree}”</i></div>
+        <div style={{ marginTop: 4 }}>{me.lastDecree.story}</div>
+        <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{me.lastDecree.outcome}</div>
+      </div>
+    )}
     {c.personal && (
       <div style={{ marginTop: 10, padding: 10, border: '1.5px solid var(--gold)', borderRadius: 6, background: 'rgba(240,207,116,0.18)' }}>
         <div className="smallcaps gold" style={{ fontSize: 12 }}>Your people</div>
@@ -462,7 +471,7 @@ const Board = ({ title, rows }: { title: string; rows: { name: string; value: nu
   </>
 );
 
-type LibTab = 'annals' | 'shelves' | 'boards' | 'scripture';
+type LibTab = 'annals' | 'shelves' | 'boards' | 'scripture' | 'champions';
 
 export const LibrarySheet = ({ onClose, start, me, reload }: { onClose: () => void; start: LibTab; me: MeView | null; reload: () => Promise<void> }) => {
   const [tab, setTab] = useState<LibTab>(start);
@@ -494,9 +503,9 @@ export const LibrarySheet = ({ onClose, start, me, reload }: { onClose: () => vo
   return (
     <Sheet onClose={onClose} title="The Library">
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 8 }}>
-        {(['annals', 'shelves', 'scripture', 'boards'] as const).map((t) => (
+        {(['annals', 'shelves', 'champions', 'scripture', 'boards'] as const).map((t) => (
           <button key={t} className={`btn btn-small ${tab === t && !book ? 'btn-gold' : ''}`} onClick={() => { setTab(t); setBook(null); setPage(0); setLog(null); }}>
-            {t === 'annals' ? 'Annals' : t === 'shelves' ? 'Shelves' : t === 'scripture' ? 'Scripture' : 'Leaderboards'}
+            {t === 'annals' ? 'Annals' : t === 'shelves' ? 'Shelves' : t === 'champions' ? 'Champions' : t === 'scripture' ? 'Scripture' : 'Leaderboards'}
           </button>
         ))}
       </div>
@@ -545,6 +554,7 @@ export const LibrarySheet = ({ onClose, start, me, reload }: { onClose: () => vo
           </>
         ) : <div className="muted">Gathering scripture…</div>
       )}
+      {tab === 'champions' && !book && <HallOfChampions />}
       {tab === 'boards' && !book && (
         boards ? (
           <>

@@ -32,6 +32,9 @@ export const K = {
   extra: (leap: number) => `ff:extra:${leap}`, // headlines from digs/discoveries for the next Chronicle
   players: 'ff:players', // zset of userIds by join time
   purgeCursor: 'ff:purge-cursor',
+  decrees: (leap: number) => `ff:decrees:${leap}`, // ascId -> decree text, read at the time-skip
+  ready: (leap: number) => `ff:ready:${leap}`, // ascIds that ended their day
+  decreeResults: (leap: number) => `ff:decree-results:${leap}`, // ascId -> DecreeResult JSON
 };
 
 export const loadWorld = async (): Promise<WorldState | null> => {

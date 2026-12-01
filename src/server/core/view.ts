@@ -3,6 +3,8 @@ import { redis } from '@devvit/web/server';
 import { EVIL_ONES } from '../../shared/sim/data';
 import { omenText, privateClue } from '../../shared/sim/season';
 import { cardCost, civStats, dayOf, drawHand, ownedRegions, weightOf } from '../../shared/sim/rules';
+import { blessCost, canRaise, livingChampion, orderCost, publicChampion, raiseCost } from '../../shared/sim/champions';
+import { aiEnabled } from './ai';
 import type { Ascendant, Region, WorldState } from '../../shared/sim/types';
 import { RUIN, WASTE } from '../../shared/sim/types';
 import type { ChronicleView, MeView, PlayerRecord, PublicAsc, PublicRegion, SeasonView } from '../../shared/api';
@@ -98,14 +100,17 @@ export const meView = async (w: WorldState, p: PlayerRecord): Promise<MeView | n
   if (!p.ascId) return null;
   const asc = w.ascendants[p.ascId];
   if (!asc) return null;
-  const [trust, rem, inboxRaw, reliquary, prophecy, voted] = await Promise.all([
+  const [trust, rem, inboxRaw, reliquary, prophecy, voted, decree, lastDecreeRaw] = await Promise.all([
     getNum(K.trust, asc.id), getNum(K.rem, asc.id),
     redis.zRange(K.inbox(asc.id), 0, 9, { by: 'rank', reverse: true }),
     redis.zCard(K.reliquary(asc.id)),
     redis.hGet(K.prophecy(w.leap + 1), asc.id),
     redis.hGet(K.votes(w.leap), asc.id),
+    redis.hGet(K.decrees(w.leap + 1), asc.id),
+    redis.hGet(K.decreeResults(w.leap), asc.id),
   ]);
   const stats = civStats(w, asc.id);
+  const champ = livingChampion(w, asc.id);
   let pending: MeView['pending'] = null;
   if (p.pending) {
     const [art] = await getArtifacts([p.pending.artifactId]);
@@ -134,6 +139,17 @@ export const meView = async (w: WorldState, p: PlayerRecord): Promise<MeView | n
     canReturn: asc.status === 'fading' && rem >= 5,
     reliquary,
     votedFor: voted ?? null,
+    champion: champ ? publicChampion(w, champ) : null,
+    championCosts: {
+      raise: raiseCost(w, asc.id),
+      bless: [blessCost(w, asc.id, 1), blessCost(w, asc.id, 2), blessCost(w, asc.id, 3)],
+      orders: champ ? { quest: orderCost(w, champ, 'quest'), pilgrimage: orderCost(w, champ, 'pilgrimage'), defend: orderCost(w, champ, 'defend'), expedition: orderCost(w, champ, 'expedition') } : null,
+    },
+    canRaise: canRaise(w, asc.id),
+    ready: p.ready === w.leap,
+    decree: decree ?? null,
+    lastDecree: lastDecreeRaw ? (JSON.parse(lastDecreeRaw) as MeView['lastDecree']) : null,
+    aiEnabled: await aiEnabled(),
   };
 };
 

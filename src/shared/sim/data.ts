@@ -1,5 +1,5 @@
 // Hand-written content: species, domains, cards, leaps, Old Ones and Evil Ones.
-import type { BotType, CardId, Domain, LeapName, Rarity, RuinRealm, SpeciesId, Terrain } from './types';
+import type { BotType, CardId, Domain, LeapName, LegacyEffect, Rarity, RuinRealm, SpeciesId, Terrain } from './types';
 
 export type SpeciesDef = {
   id: SpeciesId;
@@ -265,12 +265,37 @@ export const LORE_DUST = [
   'Broken roof tiles, and the smell of old rain.',
 ];
 
-export const PROFANITY = ['fuck', 'shit', 'cunt', 'nigg', 'fag', 'retard', 'bitch', 'whore', 'slut', 'rape', 'nazi', 'kike', 'spic', 'chink', 'dick', 'cock', 'pussy', 'asshole', 'bastard'];
+// Checked word by word (not across spaces, so "of ages" is fine). Strong terms match anywhere
+// inside a word; milder ones only as a whole word, so "cocktail" or "Dickens" pass.
+const STRONG = ['fuck', 'shit', 'cunt', 'nigg', 'faggot', 'retard', 'whore', 'kike', 'chink'];
+const WHOLE = ['fag', 'fags', 'bitch', 'bitches', 'slut', 'sluts', 'rape', 'raped', 'rapist', 'nazi', 'nazis', 'spic', 'dick', 'dicks', 'cock', 'cocks', 'pussy', 'asshole', 'bastard', 'bastards'];
+export const isProfane = (text: string): boolean =>
+  text.toLowerCase().split(/\s+/).some((raw) => {
+    const w = raw.replace(/[^a-z]/g, '');
+    return !!w && (STRONG.some((t) => w.includes(t)) || WHOLE.includes(w));
+  });
 export const cleanText = (s: string, max: number): string | null => {
   // eslint-disable-next-line no-control-regex
   const t = s.replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
   if (!t) return null;
-  const low = t.toLowerCase().replace(/[^a-z]/g, '');
-  if (PROFANITY.some((w) => low.includes(w))) return null;
+  if (isProfane(t)) return null;
   return t;
 };
+
+
+/** The bounded menu a first decree chooses from. Every Legacy is equally strong overall. */
+export const LEGACIES: Record<LegacyEffect, { label: string; text: string; words: RegExp }> = {
+  fertile: { label: 'Fertile', text: 'Fields yield 12% more food', words: /harvest|food|field|grain|feed|plenty|fertile|bread|farm|grow/ },
+  warlike: { label: 'Warlike', text: 'Raids and defence strike 15% harder', words: /war|fight|battle|conquer|strong|might|blade|sword|blood|fierce/ },
+  devout: { label: 'Devout', text: 'Faith fades 30% more slowly', words: /faith|pray|devot|holy|worship|believe|temple|sacred|god/ },
+  persuasive: { label: 'Persuasive', text: 'Whispers convert 30% faster', words: /convert|whisper|speak|voice|words|persuade|preach|song|sing/ },
+  wandering: { label: 'Wandering', text: 'Expands to new land 25% more often', words: /expand|explore|journey|travel|wander|settle|land|far|horizon/ },
+  stubborn: { label: 'Stubborn', text: 'Defends its homes 20% better', words: /defend|guard|protect|wall|shield|endure|stubborn|stone|hold/ },
+  delving: { label: 'Delving', text: 'Digs find artifacts 25% more often', words: /dig|ruin|relic|past|ancient|memory|remember|buried|secret/ },
+  blessed: { label: 'Blessed', text: 'Earns 10% more Trust each day', words: /bless|gold|light|gift|favour|favor|shine|radiant|glory/ },
+  'long-lived': { label: 'Long-lived', text: 'Champions live 15 years longer', words: /champion|hero|chosen|long|ancient|elder|lizard|age|live|life/ },
+};
+export const LEGACY_IDS = Object.keys(LEGACIES) as LegacyEffect[];
+
+/** Years the first time-skip at the end of the Cradle lets pass. */
+export const FIRST_LEAP_YEARS = 100;
