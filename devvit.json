@@ -93,13 +93,15 @@
         "type": "string",
         "label": "OpenRouter API key",
         "helpText": "Secret. Set with: npx devvit settings set aiApiKey",
-        "isSecret": true
+        "isSecret": true,
+        "validationEndpoint": "/internal/settings/validate-ai-key"
       },
       "aiModels": {
         "type": "string",
         "label": "Free models (optional)",
         "helpText": "Comma-separated OpenRouter model ids ending in :free, in order of preference. Leave empty to auto-discover free models. Non-free models are always refused.",
-        "defaultValue": ""
+        "defaultValue": "",
+        "validationEndpoint": "/internal/settings/validate-ai-models"
       }
     }
   }
