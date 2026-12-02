@@ -482,10 +482,14 @@ export const LibrarySheet = ({ onClose, start, me, reload }: { onClose: () => vo
   const [boards, setBoards] = useState<Leaderboards | null>(null);
 
   useEffect(() => {
-    if (tab === 'annals' && !book) getJson<LogPage>(`/api/library/annals?page=${page}`).then(setLog).catch((e: Error) => toast(e.message));
-    if (book) getJson<LogPage>(`/api/library/book?id=${encodeURIComponent(book)}&page=${page}`).then(setLog).catch((e: Error) => toast(e.message));
+    const failed: LogPage = { total: 0, lines: [{ score: 0, text: 'The pages could not be read just now. Close the Library and open it again.' }], title: 'The Library' };
+    if (tab === 'annals' && !book) getJson<LogPage>(`/api/library/annals?page=${page}`).then(setLog).catch(() => setLog(failed));
+    if (book) getJson<LogPage>(`/api/library/book?id=${encodeURIComponent(book)}&page=${page}`).then(setLog).catch(() => setLog(failed));
     if (tab === 'shelves' && !shelves) getJson<LibraryShelf[]>('/api/library/shelves').then(setShelves).catch(() => setShelves([]));
-    if ((tab === 'boards' || tab === 'scripture') && !boards) getJson<Leaderboards>('/api/leaderboards').then(setBoards).catch(() => undefined);
+    if ((tab === 'boards' || tab === 'scripture') && !boards) {
+      getJson<Leaderboards>('/api/leaderboards').then(setBoards)
+        .catch(() => setBoards({ remembered: [], devoted: [], people: [], slayers: [], scripture: [] }));
+    }
   }, [tab, page, book, shelves, boards]);
 
   const vote = async (ascId: string) => {

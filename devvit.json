@@ -59,11 +59,27 @@
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/reset-world"
+      },
+      {
+        "label": "Faithfall: AI settings",
+        "description": "Set the OpenRouter key and free models (moderators only)",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/ai-settings"
+      },
+      {
+        "label": "Faithfall: wipe all data (testing)",
+        "description": "Erase every player and all history, then seed a fresh world",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/wipe"
       }
     ]
   },
   "forms": {
-    "resetForm": "/internal/form/reset-confirm"
+    "resetForm": "/internal/form/reset-confirm",
+    "aiForm": "/internal/form/ai-settings",
+    "wipeForm": "/internal/form/wipe-confirm"
   },
   "triggers": {
     "onAppInstall": "/internal/triggers/on-app-install",

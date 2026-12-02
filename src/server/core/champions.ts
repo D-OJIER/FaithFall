@@ -118,6 +118,7 @@ export const order = async (s: Session, o: ChampionOrder, target: string | numbe
   await mutateWorld((mw) => {
     const live = livingChampion(mw, asc.id);
     if (!live) throw new GameError('Your champion is gone.');
+    if (live.order) throw new GameError(`${live.name} already has an order for this leap.`);
     live.order = o;
     live.orderTarget = targetId;
     return true;

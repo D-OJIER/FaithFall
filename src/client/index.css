@@ -235,3 +235,70 @@ input.text, textarea.text {
 .chip { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--ink-3); margin: 1px 2px; }
 .share-card { padding: 11% 12%; text-align: center; background: var(--parchment) url('/art/frames/share-card.svg') center / 100% 100% no-repeat; aspect-ratio: 1; display: flex; flex-direction: column; justify-content: center; }
 .share-card .big-sigil { font-size: 44px; color: var(--gold); }
+
+/* The Oracle (guided tour) */
+.oracle {
+  position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 6; display: flex; gap: 10px; align-items: flex-start;
+  padding: 10px 12px; background: var(--parchment); border: 1.5px solid var(--gold-edge); border-radius: 10px;
+  box-shadow: 0 2px 0 var(--gold-edge);
+}
+.oracle-face { flex: none; }
+.oracle-title { font-size: 16px; }
+.oracle-text { font-size: 14px; line-height: 1.35; margin-top: 2px; }
+.oracle-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.oracle-wait { font-size: 12px; font-style: italic; color: var(--ink-faded); flex: 1; }
+.oracle-skip { margin-left: auto; font-size: 12px; color: var(--ink-faded); min-height: 28px; padding: 2px 6px; }
+.guide-glow { outline: 3px solid var(--gold); outline-offset: 2px; border-radius: 8px; }
+
+/* Calm day bar (replaces the strip of buttons) */
+.daybar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1.5px solid var(--ink-faded);
+  background: var(--parchment); font-size: 13px;
+}
+.daybar .left { flex: 1; color: var(--ink-faded); }
+.menu-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 4px; background: none; border: 0; border-bottom: 1px dotted var(--parchment-4); text-align: left; cursor: pointer; font-size: 15px; }
+.menu-row small { display: block; font-size: 12px; color: var(--ink-faded); }
+
+/* Post preview: the daily summary. Content scrolls if needed; nothing is clipped. */
+.splash { height: 100%; display: flex; flex-direction: column; padding: 12px 14px; gap: 8px; box-sizing: border-box; }
+.splash-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.splash-logo { height: 30px; max-width: 60%; }
+.splash-year { font-size: 16px; margin-left: auto; }
+.splash-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.splash-leap { font-size: 17px; }
+.splash-leap b { color: var(--gold-edge); }
+.splash-card { border: 1.5px solid var(--gold-edge); border-radius: 8px; padding: 8px 10px; background: var(--parchment); }
+.splash-stats { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 14px; }
+.splash-stats i { color: var(--ink-faded); }
+.splash-wish { font-size: 13px; margin-top: 4px; }
+.splash-intro { font-size: 15px; }
+.splash-world { font-size: 13px; }
+.splash-headline { padding: 3px 0; border-bottom: 1px dotted var(--parchment-4); }
+.splash-evil { font-size: 13px; color: var(--corruption); }
+.splash-go { align-self: stretch; flex: none; }
+
+/* Nothing cut off: long names wrap instead of clipping. */
+.card { container-type: inline-size; }
+.card .name { white-space: normal; font-size: clamp(8px, 10.5cqw, 12px); line-height: 1.05; text-align: center; overflow: visible; }
+.card .eff { font-size: clamp(7px, 8cqw, 10px); }
+.star-face .star-name { white-space: normal; font-size: clamp(9px, 9cqw, 12px); overflow: visible; }
+.star-card { container-type: inline-size; }
+.topbar, .daybar { min-width: 0; }
+.topbar .year { overflow-wrap: anywhere; }
+.sheet, .panel, .oracle-text, .list-row { overflow-wrap: anywhere; }
+
+/* Cradle interlude popup */
+.interlude {
+  position: absolute; left: 12px; right: 12px; top: 50%; transform: translateY(-50%); z-index: 22; max-height: 86%; overflow-y: auto;
+  background: var(--parchment); border: 2px solid var(--gold-edge); border-radius: 12px; padding: 14px 16px; box-shadow: 0 3px 0 var(--gold-edge);
+  overflow-wrap: anywhere;
+}
+.interlude-option { flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; min-height: 52px; white-space: normal; }
+.interlude-option span { font-family: var(--body); font-size: 13px; color: var(--ink-faded); }
+.story-year { margin-top: 12px; padding-top: 6px; border-top: 1px solid var(--parchment-4); font-size: 15px; color: var(--gold-edge); }
+.story-line { font-size: 14px; padding: 3px 0; }
+.map-notes { position: absolute; left: 8px; top: 8px; right: 54px; z-index: 3; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
+.map-notes > * { pointer-events: auto; }
+.envoy-btn { border-color: var(--vermilion); color: var(--vermilion); max-width: 100%; white-space: normal; text-align: left; }
+.pending-relic { padding: 8px 10px; border-top: 1.5px solid var(--gold-edge); background: var(--parchment); }
+.sheet h2 { padding-right: 40px; }

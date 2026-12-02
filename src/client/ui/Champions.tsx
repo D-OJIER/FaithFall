@@ -119,8 +119,8 @@ export const ChampionSheet = ({ state, onClose, reload, openHall }: { state: Sta
             <>
               <select className="text" value={target} onChange={(e) => setTarget(e.target.value)} style={{ marginBottom: 6 }}>
                 <option value="">Target region (for Quest / Pilgrimage)…</option>
-                {visible.filter((r) => r.corruption !== 0 || (r.owner === 'wild' && r.people > 0) || r.owner === 'hollow').map((r) => (
-                  <option key={r.id} value={r.id}>{r.name}{r.owner === 'wild' ? ' (wild people)' : r.corruption ? ' (sickness)' : ''}</option>
+                {visible.filter((r) => r.corruption !== 0 || (r.owner === 'wild' && r.people > 0) || r.owner === 'hollow' || r.id === state.season?.lairRegion).map((r) => (
+                  <option key={r.id} value={r.id}>{r.name}{r.id === state.season?.lairRegion ? ' (the Evil One’s lair)' : r.owner === 'wild' ? ' (wild people)' : r.corruption ? ' (sickness)' : ''}</option>
                 ))}
               </select>
               {ORDERS.map((o) => (

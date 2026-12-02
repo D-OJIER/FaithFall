@@ -13,8 +13,9 @@ export const Onboarding = ({ draw, redrawUsed, reload }: Props) => {
   const [flipped, setFlipped] = useState(draw ? 7 : 0);
   const [pick, setPick] = useState<number | null>(null);
   const [domain, setDomain] = useState<Domain | null>(null);
-  const [name, setName] = useState(() => genAscendantName(Math.random));
+  const [name, setName] = useState(() => genAscendantName(Math.random).name);
   const [busy, setBusy] = useState(false);
+  const [more, setMore] = useState(false);
 
   useEffect(() => {
     if (step !== 'draw' || !draw || flipped >= 7) return;
@@ -26,10 +27,10 @@ export const Onboarding = ({ draw, redrawUsed, reload }: Props) => {
     setBusy(true);
     try {
       await post('/api/onboard/draw', { redraw });
+      await reload();
       setFlipped(0);
       setPick(null);
       setStep('draw');
-      await reload();
     } catch (e) {
       toast((e as Error).message);
     } finally {
@@ -41,7 +42,7 @@ export const Onboarding = ({ draw, redrawUsed, reload }: Props) => {
     if (pick === null || !domain) return;
     setBusy(true);
     try {
-      await post('/api/onboard/choose', { card: pick, domain, name: name.name, epithet: name.epithet });
+      await post('/api/onboard/choose', { card: pick, domain, name: name.trim() });
       await reload();
     } catch (e) {
       toast((e as Error).message);
@@ -65,6 +66,10 @@ export const Onboarding = ({ draw, redrawUsed, reload }: Props) => {
     );
   }
 
+  if (step === 'draw' && !draw) {
+    return <div className="center-screen stars-bg"><div className="display">The stars are turning…</div></div>;
+  }
+
   if (step === 'draw' && draw) {
     const card = pick !== null ? draw[pick] : undefined;
     const sp = card ? SPECIES[card.species] : undefined;
@@ -79,7 +84,7 @@ export const Onboarding = ({ draw, redrawUsed, reload }: Props) => {
             const s = SPECIES[c.species];
             return (
               <div key={i} className={`star-card ${i < flipped ? 'flipped' : ''} ${pick === i ? 'chosen' : ''}`}
-                onClick={(e) => { e.stopPropagation(); if (flipped >= 7) setPick(i); else setFlipped(7); }}>
+                onClick={(e) => { e.stopPropagation(); if (flipped >= 7) { setPick(i); setMore(false); } else setFlipped(7); }}>
                 <div className="star-inner">
                   <div className="star-back"><img src={art.cardBack} alt="" draggable={false} /></div>
                   <div className="star-face">
@@ -96,11 +101,16 @@ export const Onboarding = ({ draw, redrawUsed, reload }: Props) => {
         {sp && card && (
           <div className="panel fade-in" style={{ marginTop: 12, padding: 12, color: 'var(--ink)' }}>
             <div className="display" style={{ fontSize: 18, display: 'flex', alignItems: 'center', gap: 8 }}><img src={art.species(card.species)} width={40} height={40} alt="" /> {sp.name} <span className={`smallcaps rarity-${card.rarity}`} style={{ fontSize: 13 }}>{RARITY_LABEL[card.rarity]}</span></div>
-            <div style={{ fontSize: 13 }}><b>Lifespan</b> {sp.lifespan} years · <b>Home</b> {sp.homes.join(', ')}</div>
-            <div style={{ fontSize: 13 }}><b>Speciality</b> {sp.speciality}</div>
-            <div style={{ fontSize: 13 }}><b>Weakness</b> {sp.weakness}</div>
-            <div style={{ fontSize: 13 }}><b>Learns</b> {sp.learns}</div>
-            <div style={{ fontSize: 13 }}><b>Start</b> {RARITY_START[card.rarity].text}</div>
+            <div style={{ fontSize: 14, marginTop: 2 }}>{sp.speciality}.</div>
+            {more ? (
+              <div style={{ fontSize: 13, marginTop: 4 }}>
+                <div><b>Weakness:</b> {sp.weakness}</div>
+                <div><b>Lives:</b> about {sp.lifespan} years · <b>Home:</b> {sp.homes.join(', ')}</div>
+                <div><b>Start:</b> {RARITY_START[card.rarity].text}</div>
+              </div>
+            ) : (
+              <button className="btn btn-ghost btn-small" style={{ paddingLeft: 0 }} onClick={(e) => { e.stopPropagation(); setMore(true); }}>More about them</button>
+            )}
           </div>
         )}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 12 }}>
@@ -124,7 +134,7 @@ export const Onboarding = ({ draw, redrawUsed, reload }: Props) => {
                 style={{ padding: 10, textAlign: 'left', cursor: 'pointer', borderColor: domain === d ? 'var(--gold)' : undefined, boxShadow: domain === d ? '0 0 0 3px var(--gold-3)' : undefined }}>
                 <img src={art.sigil(d)} width={44} height={44} alt="" style={{ float: 'left', marginRight: 10 }} />
                 <b className="display">{def.name}</b>
-                <div style={{ fontSize: 13 }}>Draws more {def.draws.map((c) => c[0]!.toUpperCase() + c.slice(1)).join(' and ')}. {def.passive}.</div>
+                <div style={{ fontSize: 13 }}>{def.passive}.</div>
               </button>
             );
           })}
@@ -139,12 +149,13 @@ export const Onboarding = ({ draw, redrawUsed, reload }: Props) => {
 
   return (
     <div className="center-screen parchment-bg">
-      <div className="muted smallcaps">You shall be known as</div>
-      <div className="display" style={{ fontSize: 30 }}>{name.name}</div>
-      <div className="display gold" style={{ fontSize: 17 }}>{name.epithet}</div>
+      <div className="display" style={{ fontSize: 20 }}>What is your name?</div>
+      <div className="muted" style={{ fontSize: 13, maxWidth: 320 }}>Your people will call you by it. Your title is earned later, by what you do in the Cradle.</div>
+      <input className="text display" style={{ fontSize: 22, textAlign: 'center', maxWidth: 300 }} maxLength={24} value={name}
+        onChange={(e) => setName(e.target.value)} aria-label="Your name" />
       <div style={{ display: 'flex', gap: 8 }}>
-        <button className="btn" onClick={() => setName(genAscendantName(Math.random))}>Reroll</button>
-        <button className="btn btn-gold" disabled={busy} onClick={finish}>Enter the Cradle</button>
+        <button className="btn" onClick={() => setName(genAscendantName(Math.random).name)}>Suggest a name</button>
+        <button className="btn btn-gold" disabled={busy || name.trim().length < 2} onClick={finish}>Enter the Cradle</button>
       </div>
       <button className="btn btn-ghost btn-small" onClick={() => setStep('domain')}>Back</button>
     </div>

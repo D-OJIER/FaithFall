@@ -1,6 +1,7 @@
 // Builds what a player may see. Secret Corruption state never leaves the server.
 import { redis } from '@devvit/web/server';
 import { EVIL_ONES } from '../../shared/sim/data';
+import { openOffersTo } from '../../shared/sim/diplomacy';
 import { omenText, privateClue } from '../../shared/sim/season';
 import { cardCost, civStats, dayOf, drawHand, ownedRegions, weightOf } from '../../shared/sim/rules';
 import { blessCost, canRaise, livingChampion, orderCost, publicChampion, raiseCost } from '../../shared/sim/champions';
@@ -147,6 +148,13 @@ export const meView = async (w: WorldState, p: PlayerRecord): Promise<MeView | n
     },
     canRaise: canRaise(w, asc.id),
     ready: p.ready === w.leap,
+    // Players from before the guide existed have played already: don't tour them again.
+    guide: p.guide ?? (p.lastPlayedLeap >= 0 ? 99 : 0),
+    envoys: openOffersTo(w, asc.id).map((o) => ({
+      id: o.id, from: w.ascendants[o.from]?.name ?? 'An Old One', fromTitle: w.ascendants[o.from]?.epithet ?? '', kind: o.kind, text: o.text,
+      acceptLabel: o.acceptLabel, refuseLabel: o.refuseLabel, cost: o.cost, leapsLeft: Math.max(0, o.expires - w.leap),
+    })),
+    allies: (asc.allies ?? []).map((id) => w.ascendants[id]?.name).filter((n): n is string => !!n),
     decree: decree ?? null,
     lastDecree: lastDecreeRaw ? (JSON.parse(lastDecreeRaw) as MeView['lastDecree']) : null,
     aiEnabled: await aiEnabled(),

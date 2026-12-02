@@ -32,6 +32,12 @@ export const K = {
   extra: (leap: number) => `ff:extra:${leap}`, // headlines from digs/discoveries for the next Chronicle
   players: 'ff:players', // zset of userIds by join time
   purgeCursor: 'ff:purge-cursor',
+  summary: (leap: number) => `ff:summary:${leap}`, // ascId -> people/lands before and after the leap
+  story: (ascId: string) => `ff:story:${ascId}`, // a player's own history, oldest first
+  users: 'ff:users', // zset of every userId that ever started (for the testing wipe)
+  aiKey: 'ff:ai:key', // OpenRouter key set by a moderator in the app (private app storage)
+  aiModels: 'ff:ai:models', // comma-separated :free model ids set by a moderator
+  aiModelsCache: 'ff:ai:free-models',
   decrees: (leap: number) => `ff:decrees:${leap}`, // ascId -> decree text, read at the time-skip
   ready: (leap: number) => `ff:ready:${leap}`, // ascIds that ended their day
   decreeResults: (leap: number) => `ff:decree-results:${leap}`, // ascId -> DecreeResult JSON
@@ -146,4 +152,36 @@ export const pushInbox = async (ascId: string, text: string) => {
   await redis.zAdd(K.inbox(ascId), { score: now, member: `${now}${Math.random().toString(36).slice(2, 6)}|${text}` });
   const n = await redis.zCard(K.inbox(ascId));
   if (n > 40) await redis.zRemRangeByRank(K.inbox(ascId), 0, n - 41);
+};
+
+/**
+ * Testing wipe: delete every game key this app writes, for every user, leap, civ and season.
+ * The AI key and model list are kept.
+ */
+export const wipeAll = async (extraUserIds: string[] = []) => {
+  const w = await loadWorld();
+  const users = new Set<string>(extraUserIds);
+  for (const key of [K.users, K.players]) for (const m of await redis.zRange(key, 0, -1, { by: 'rank' })) users.add(m.member);
+  const del = async (...keys: string[]) => {
+    for (let i = 0; i < keys.length; i += 50) await redis.del(...keys.slice(i, i + 50));
+  };
+  for (const u of users) await del(K.player(u), K.cradle(u), K.inbox(`p:${u}`), K.reliquary(`p:${u}`), K.story(`p:${u}`));
+  if (w) {
+    for (const id of Object.keys(w.ascendants)) await del(K.inbox(id), K.reliquary(id), K.story(id));
+    for (const civ of Object.keys(w.civs)) await del(K.book(civ));
+    const last = w.leap + 3;
+    for (let n = 0; n <= last; n++) {
+      await del(K.actions(n), K.prophecy(n), K.lock(n), K.chronicle(n), K.personal(n), K.extra(n), K.decrees(n), K.ready(n), K.decreeResults(n), K.votes(n), K.summary(n), `ff:leap-retries:${n}`);
+    }
+    for (let i = 1; i <= w.seasonCount + 1; i++) await del(K.pledge(`s${i}`), K.contrib(`s${i}`), K.slayer(`s${i}`));
+  }
+  await del(K.world, K.salt, K.trust, K.rem, K.artifacts, K.annals, K.scripture, K.players, K.users, K.posts, K.leaping, K.purgeCursor, K.aiModelsCache);
+  return { users: users.size, leaps: w?.leap ?? 0 };
+};
+
+/** Append lines to a player's own history (chronological; scored by time). */
+export const appendStory = async (ascId: string, lines: string[]) => {
+  if (!ascId.startsWith('p:') || !lines.length) return;
+  const now = Date.now();
+  await redis.zAdd(K.story(ascId), ...lines.map((text, i) => ({ score: now + i, member: `${now + i}${Math.random().toString(36).slice(2, 5)}|${text}` })));
 };

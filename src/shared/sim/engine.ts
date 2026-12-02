@@ -7,6 +7,7 @@ import {
   strength, trustIncome, weightOf,
 } from './rules';
 import { botActions } from './bots';
+import { areAllies, botDiplomacy, breakAlliance } from './diplomacy';
 import { botChampions, championsAfterTicks, championsBeforeTicks, endLines, livingChampion } from './champions';
 import { seasonAfterLeap, seasonTick } from './season';
 import { chronicleTitle } from './chronicle';
@@ -298,6 +299,7 @@ const applyAction = (c: Ctx, a: ActionCard) => {
       if (c.rng.chance(0.4)) reg.relics.push(makeArtifact(w, c.newArtifacts, victim, 'weapon', reg.name, c.rng).id);
       if (own.some((r) => hexDistance(r, reg) <= 2)) for (const r of own) shiftDoubt(c, r, 0.02);
       if (victim.isBot) victim.memory[asc.id] = clamp((victim.memory[asc.id] ?? 0) - 4, -10, 10);
+      if (areAllies(w, asc.id, victim.id)) breakAlliance(w, asc.id, victim.id);
       event(c, {
         kind: 'smite', weight: 4, ascs: [asc.id, victim.id],
         text: `${asc.name} smote ${reg.name}, and ${victim.civName} wept.`,
@@ -343,8 +345,12 @@ const applyAction = (c: Ctx, a: ActionCard) => {
       if (!reg || reg.owner !== asc.id) break;
       const art = makeArtifact(w, c.newArtifacts, asc, null, reg.name, c.rng);
       reg.relics.push(art.id);
-      reg.belief.devoted = Math.min(1, reg.belief.devoted + 0.03);
-      reg.belief.doubtful = Math.max(0, reg.belief.doubtful - 0.03);
+      // move up to 3 points to Devoted, from Doubtful first, then Faithful
+      const fromD = Math.min(reg.belief.doubtful, 0.03);
+      const fromF = Math.min(reg.belief.faithful, 0.03 - fromD);
+      reg.belief.doubtful -= fromD;
+      reg.belief.faithful -= fromF;
+      reg.belief.devoted += fromD + fromF;
       event(c, {
         kind: 'commission', weight: 3, ascs: [asc.id],
         text: `In ${reg.name}, ${asc.civName} raised ${art.name}, carved with the words “${asc.scripture || '…'}”.`,
@@ -547,6 +553,7 @@ const expandAndRaid = (c: Ctx, r: Region) => {
     const victim = w.ascendants[n.owner];
     if (!victim || victim.protectedUntil > c.leapNo) continue;
     if (n.species === 'mirefolk' && n.terrain === 'swamp') continue;
+    if (areAllies(w, asc.id, victim.id)) continue;
     const guard = livingChampion(w, victim.id);
     if (guard && guard.home === n.id && guard.traits.includes('oathkeeper')) continue;
     if (r.might < n.might + 20) continue;
@@ -577,10 +584,27 @@ const expandAndRaid = (c: Ctx, r: Region) => {
   }
 };
 
+/** Keep a region's belief split valid: each share in [0, 1] and the three summing to 1. */
+export const normalizeBelief = (r: Region) => {
+  const b = r.belief;
+  b.devoted = Math.max(0, Number.isFinite(b.devoted) ? b.devoted : 0);
+  b.faithful = Math.max(0, Number.isFinite(b.faithful) ? b.faithful : 0);
+  b.doubtful = Math.max(0, Number.isFinite(b.doubtful) ? b.doubtful : 0);
+  const sum = b.devoted + b.faithful + b.doubtful;
+  if (sum <= 0) {
+    b.doubtful = 1;
+    return;
+  }
+  b.devoted /= sum;
+  b.faithful /= sum;
+  b.doubtful /= sum;
+};
+
 const tick = (c: Ctx) => {
   const w = c.w;
   w.year += 5;
   for (const r of w.regions) tickRegion(c, r);
+  for (const r of w.regions) normalizeBelief(r);
   for (const r of c.rng.shuffle([...w.regions])) expandAndRaid(c, r);
   seasonTick(c);
   // collapses
@@ -614,7 +638,10 @@ export const runLeap = (input: LeapInput): LeapResult => {
   // Old Ones choose, then all queued actions start their processes.
   const actions = [...input.actions, ...(w.kind === 'shared' ? botActions(c) : [])];
   for (const a of actions) applyAction(c, a);
-  if (w.kind === 'shared') botChampions(c);
+  if (w.kind === 'shared') {
+    botChampions(c);
+    botDiplomacy(c);
+  }
   championsBeforeTicks(c);
   for (let t = 0; t < ticks; t++) tick(c);
   championsAfterTicks(c, years);

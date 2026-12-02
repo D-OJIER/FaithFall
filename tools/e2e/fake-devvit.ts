@@ -57,3 +57,4 @@ export const settings = {
 };
 export const scheduled: unknown[] = [];
 export const scheduler = { async runJob(j: unknown) { scheduled.push(j); return 'job'; } };
+export const allKeys = () => [...kv.keys()];

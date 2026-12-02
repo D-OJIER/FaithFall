@@ -15,12 +15,13 @@ import { interpretDecrees } from './ai';
 import type { DecreeContext, Intent } from './ai';
 import type { Session } from './game';
 import { markPlayed, requireJoined } from './game';
-import { GameError, K, savePlayer } from './store';
+import { GameError, K, assertNotLeaping, savePlayer } from './store';
 
 export type DecreeResult = { decree: string; story: string; outcome: string; source: 'ai' | 'rules'; action: Intent['action'] };
 
 /** End the day, optionally leaving a decree for the time-skip. */
 export const endDay = async (s: Session, text: string) => {
+  await assertNotLeaping();
   const { w, p, asc } = await requireJoined(s);
   if (p.ready === w.leap) throw new GameError('You have already ended your day. Wait for the time-skip.');
   const decree = text.trim() ? cleanText(text, 200) : '';

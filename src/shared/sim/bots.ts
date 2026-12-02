@@ -3,6 +3,7 @@ import { CARDS } from './data';
 import { neighbours } from './map';
 import { Rng } from './rng';
 import { cardCost, civStats, drawHand, isAscOwner, ownedRegions } from './rules';
+import { areAllies } from './diplomacy';
 import type { Ctx } from './engine';
 import type { ActionCard, Ascendant, BotType, CardId, Region } from './types';
 import { RUIN, WILD } from './types';
@@ -32,7 +33,8 @@ const pickTarget = (c: Ctx, bot: Ascendant, card: CardId): { target: number | nu
     case 'any': {
       if (card === 'bless') {
         if (bot.botType === 'shepherd') {
-          const weak = near.filter((r) => isAscOwner(r.owner)).sort((a, b) => a.food - b.food)[0];
+          // allies first, then the hungriest neighbour
+          const weak = near.filter((r) => isAscOwner(r.owner)).sort((a, b) => Number(areAllies(w, bot.id, b.owner)) - Number(areAllies(w, bot.id, a.owner)) || a.food - b.food)[0];
           if (weak && weak.food < 40) return { target: weak.id };
         }
         return lowestFood ? { target: lowestFood.id } : null;
@@ -58,7 +60,7 @@ const pickTarget = (c: Ctx, bot: Ascendant, card: CardId): { target: number | nu
       return wild ? { target: wild.id } : null;
     }
     case 'foreign': {
-      const enemies = near.filter((r) => isAscOwner(r.owner) && w.ascendants[r.owner] && w.ascendants[r.owner]!.protectedUntil <= c.leapNo);
+      const enemies = near.filter((r) => isAscOwner(r.owner) && w.ascendants[r.owner] && w.ascendants[r.owner]!.protectedUntil <= c.leapNo && !areAllies(w, bot.id, r.owner));
       if (!enemies.length) return null;
       // grudges first, then the weakest
       const grudge = enemies.find((r) => (bot.memory[r.owner] ?? 0) <= -3);

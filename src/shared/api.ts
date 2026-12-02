@@ -26,6 +26,8 @@ export type PlayerRecord = {
   joinedAt: number;
   /** World leap on which the player ended their day (ready for the time-skip). */
   ready?: number;
+  /** Progress through the Oracle's guided first days (see client/ui/Guide.tsx). */
+  guide?: number;
 };
 
 export type PublicRegion = {
@@ -131,6 +133,10 @@ export type MeView = {
   /** What came of the decree left before the last time-skip. */
   lastDecree: { decree: string; story: string; outcome: string; source: 'ai' | 'rules' } | null;
   aiEnabled: boolean;
+  guide: number;
+  /** Envoys from Old One kingdoms waiting for an answer. */
+  envoys: { id: string; from: string; fromTitle: string; kind: string; text: string; acceptLabel: string; refuseLabel: string; cost: number; leapsLeft: number }[];
+  allies: string[];
 };
 
 export type CradleView = {
@@ -144,6 +150,10 @@ export type CradleView = {
   landings: { id: number; name: string; terrain: Terrain; note: string }[];
   /** The first time-skip (a century) that follows the mandatory first decree. */
   firstLeap: FirstLeapView | null;
+  /** A story moment waiting for the player's choice (shown as a popup). */
+  interlude: { id: string; title: string; story: string; options: { id: string; label: string; hint: string }[] } | null;
+  founder: { name: string; epithet: string } | null;
+  aiEnabled: boolean;
 };
 
 export type CivSnapshot = { people: number; food: number; might: number; devoted: number; doubtful: number; regions: number };
@@ -159,6 +169,8 @@ export type FirstLeapView = {
   after: CivSnapshot;
   headlines: string[];
   champion: PublicChampion | null;
+  /** The title the Ascendant earned in the Cradle. */
+  title: string;
 };
 
 export type StateResponse = {
@@ -209,3 +221,30 @@ export type ChroniclePostData = {
 };
 
 export type HallEntry = PublicChampion;
+
+/** The daily summary shown on the post before opening the game. */
+export type DailySummary = {
+  year: number;
+  leap: number;
+  years: number;
+  leapName: string;
+  headlines: string[];
+  evil: { name: string; hp: number; maxHp: number } | null;
+  omen: string | null;
+  /** null when not logged in or not yet an Ascendant. */
+  you: null | {
+    name: string;
+    civName: string;
+    fading: boolean;
+    people: number;
+    peopleDelta: number | null;
+    lands: number;
+    landsDelta: number | null;
+    line: string | null;
+    wish: { decree: string; story: string } | null;
+    champion: { name: string; alive: boolean } | null;
+    doneToday: boolean;
+    envoys: string[];
+  };
+  stage: Stage | null;
+};

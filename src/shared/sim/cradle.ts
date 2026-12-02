@@ -43,7 +43,7 @@ export const createCradle = (userId: string, species: SpeciesId, domain: Domain,
   w.regions.push(blankRegion(0, 0, 0, home, 'the Cradle', false));
   RING.forEach(([q, r], i) => {
     const t = i === CRADLE_RUIN ? (home === 'water' ? 'coast' : home) : sp.homes[i % sp.homes.length] ?? home;
-    w.regions.push(blankRegion(i + 1, q, r, t, ['Hearthrise', 'Old Stones', 'Lowfold', 'Mistwater', 'Thornbank', 'Gloaming'][i]!, false));
+    w.regions.push(blankRegion(i + 1, q, r, t, ['Old Stones', 'Lowfold', 'Hearthrise', 'Mistwater', 'Gloaming', 'Thornbank'][i]!, false));
   });
   const asc = newAscendant({ id: `p:${userId}`, isBot: false, botType: null, name, epithet, domain, species, sigil: 0, scripture: '', joinedLeap: 0, userId });
   w.ascendants[asc.id] = asc;

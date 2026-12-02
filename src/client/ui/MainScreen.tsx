@@ -4,10 +4,14 @@ import { CARDS } from '../../shared/sim/data';
 import type { CardId } from '../../shared/sim/types';
 import { post, storage, toast } from '../api';
 import { HexMap } from './HexMap';
-import { fmt, fmtPeople, neighbourIds } from './hex';
+import { fmt, neighbourIds } from './hex';
 import { art } from '../art';
 import { Icon } from './Icon';
 import { ChampionSheet, EndDaySheet } from './Champions';
+import { Oracle } from './Guide';
+import { FIRST_DAY, GUIDE_DONE, SECOND_DAY } from './guideSteps';
+import { Sheet } from './Sheet';
+import { StorySheet } from './Story';
 import {
   AscendantSheet, ChronicleSheet, DigSheet, EndCard, EnvoySheet, LibrarySheet, ProphecySheet, RegionSheet,
 } from './Sheets';
@@ -23,6 +27,9 @@ type Panel =
   | { kind: 'champion' }
   | { kind: 'endday' }
   | { kind: 'library'; tab: 'annals' | 'shelves' | 'boards' | 'scripture' | 'champions' }
+  | { kind: 'menu' }
+  | { kind: 'story' }
+  | { kind: 'envoy-offer'; id: string }
   | null;
 
 export const MainScreen = ({ state, reload }: { state: StateResponse; reload: () => Promise<void> }) => {
@@ -33,8 +40,16 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
   const nb = useMemo(() => neighbourIds(regions), [regions]);
   const chron = state.chronicle;
   const seenKey = `ff:seen:${chron?.leap ?? 0}`;
-  const [panel, setPanel] = useState<Panel>(() => (chron && !storage.get(seenKey) ? { kind: 'chronicle' } : null));
-  const [wash, setWash] = useState(() => !!chron && chron.leap > 0 && !storage.get(seenKey));
+  const livedALeap = me.day >= 2;
+  const [panel, setPanel] = useState<Panel>(() => (chron && livedALeap && !storage.get(seenKey) ? { kind: 'chronicle' } : null));
+  const [wash, setWash] = useState(() => !!chron && livedALeap && chron.leap > 0 && !storage.get(seenKey));
+  // The Oracle's guided tour (see guideSteps.ts). From day 2 on, an unfinished first-day tour
+  // jumps to the second-day steps (this also covers players who joined before the guide existed).
+  const [guide, setGuide] = useState(() => (me.day >= 2 && me.guide < FIRST_DAY.length ? FIRST_DAY.length : me.guide));
+  const advance = (to: number) => {
+    setGuide(to);
+    void post('/api/guide', { step: to }).catch(() => undefined);
+  };
   const [selected, setSelected] = useState<CardId | null>(null);
   const [busy, setBusy] = useState(false);
   const fading = me.asc.status === 'fading';
@@ -46,6 +61,22 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
     const t = setTimeout(() => setWash(false), 1800);
     return () => clearTimeout(t);
   }, [wash]);
+
+  const anyRuin = regions.some((r) => (r.owner === 'ruin' || r.owner === 'waste') && !r.fog);
+  const cardsLeft = me.maxPlays - me.played.length;
+  const canAffordACard = me.hand.some((h) => !me.played.includes(h.id) && h.cost <= me.trust);
+  useEffect(() => {
+    if (guide !== me.guide) void post('/api/guide', { step: guide }).catch(() => undefined);
+    const step = guide < FIRST_DAY.length ? FIRST_DAY[guide] : undefined;
+    if (!step?.wait) return;
+    // A wait step moves on once it is done, or once it can no longer be done today.
+    const done = (step.wait === 'card' && (me.played.length > 0 || me.ready || cardsLeft <= 0 || !canAffordACard || fading))
+      || (step.wait === 'dig' && (me.digsLeft < 3 || me.ready || !anyRuin || fading))
+      || (step.wait === 'endday' && me.ready);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (done) advance(guide + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guide, me.played.length, me.digsLeft, me.ready, cardsLeft, canAffordACard, anyRuin, fading]);
 
   const closeChronicle = () => {
     storage.set(seenKey, '1');
@@ -93,6 +124,18 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
     }
   };
 
+  const decide = async (choice: 'claim' | 'leave' | 'destroy') => {
+    setBusy(true);
+    try {
+      toast(await post<string>('/api/discovery', { choice }));
+      await reload();
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pickCard = (card: CardId) => {
     if (me.played.includes(card) || me.played.length >= me.maxPlays) return;
     const def = CARDS[card];
@@ -117,7 +160,7 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
   ];
 
   const playsLeft = me.maxPlays - me.played.length;
-  const allDone = playsLeft <= 0 && me.digsLeft <= 0 && !!me.prophecy;
+  const allDone = playsLeft <= 0 && me.digsLeft <= 0;
   const region = panel && (panel.kind === 'region' || panel.kind === 'dig') ? regions[panel.id] : undefined;
   const regionPlay = region && selected && validTarget(selected, region) ? { name: CARDS[selected].name, cost: me.hand.find((h) => h.id === selected)?.cost ?? 0 } : null;
 
@@ -125,45 +168,26 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
     <div className="app parchment-bg">
       <div className="topbar">
         <span className="year">Year {fmt(state.world.year)}</span>
-        {chron && chron.years > 0 && <span className="badge">{chron.leapName}</span>}
+        {livedALeap && chron && chron.years > 0 && <span className="badge">{chron.leapName}</span>}
         <span style={{ flex: 1 }} />
-        <span className="stat" title="Trust"><Icon name="trust" label="Trust" />{me.trust}</span>
-        {!fading && <span className="stat" title="People"><Icon name="people" label="People" />{fmtPeople(me.stats.people)}</span>}
-        {!fading && <span className="stat" title="Food"><Icon name="food" label="Food" />{me.stats.food}</span>}
-        {!fading && me.day >= 3 && <span className="stat" title="Might"><Icon name="might" label="Might" />{me.stats.might}</span>}
-        {me.streak > 0 && <span className="stat" title={`${me.streak}-day streak`}><Icon name="streak" label="Streak" />{me.streak}</span>}
-        <button className="sigil-btn" aria-label="Your Ascendant" onClick={() => setPanel({ kind: 'me' })}>
+        <span className={`stat ${guide === 1 ? 'guide-glow' : ''}`} title="Trust: your power"><Icon name="trust" label="Trust" /><b>{me.trust}</b></span>
+        <button className="sigil-btn" aria-label="Menu" onClick={() => setPanel({ kind: 'menu' })}>
           <img src={art.sigil(me.asc.domain)} alt="" width={32} height={32} draggable={false} />
         </button>
       </div>
 
       <div style={{ flex: 1, position: 'relative', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-        <div className="today">
-          <span className="step done" onClick={() => setPanel({ kind: 'chronicle' })}><Icon name="chronicle" size={14} /> Chronicle</span>
-          <span className={`step ${playsLeft <= 0 ? 'done' : ''}`}>Cards {me.played.length}/{me.maxPlays}</span>
-          <span className={`step ${me.digsLeft <= 0 ? 'done' : ''}`} onClick={() => toast('Tap a ruin (broken stones) on the map to dig.')}><Icon name="dig" size={14} /> Digs {3 - me.digsLeft}/3</span>
-          <span className={`step ${me.prophecy ? 'done' : ''}`} onClick={() => setPanel({ kind: 'prophecy' })}><Icon name="prophecy" size={14} /> Prophecy</span>
-          <span className={`step ${me.champion ? 'done' : ''}`} onClick={() => setPanel({ kind: 'champion' })}><Icon name="old-one" size={14} /> {me.champion ? me.champion.name : 'Champion'}</span>
-          <span className={`step ${me.ready ? 'done' : ''}`} style={!me.ready && allDone ? { borderColor: 'var(--vermilion)', color: 'var(--vermilion)' } : undefined}
-            onClick={() => setPanel({ kind: 'endday' })}>{me.ready ? 'Day ended' : 'End day'}</span>
-          {me.ready && <span className="step" onClick={() => setPanel({ kind: 'end' })}>Share</span>}
-          <span className="step" onClick={() => setPanel({ kind: 'library', tab: 'annals' })}><Icon name="library" size={14} /> Library</span>
-          {state.season && !state.season.outcome && <span className="step" style={{ borderColor: 'var(--violet)', color: 'var(--violet)' }} onClick={() => setPanel({ kind: 'chronicle' })}>Omens</span>}
+        <div className="map-notes">
+          {me.envoys.length > 0 && (guide >= 3 || me.day >= 2) && (
+            <button className="btn btn-small envoy-btn" onClick={() => setPanel({ kind: 'envoy-offer', id: me.envoys[0]!.id })}>
+              ✉ Envoy from {me.envoys[0]!.from}{me.envoys.length > 1 ? ` (+${me.envoys.length - 1})` : ''}
+            </button>
+          )}
+          {state.season && !state.season.outcome && livedALeap && chron && (
+            <button className="btn btn-small" style={{ borderColor: 'var(--corruption)', color: 'var(--corruption)' }}
+              onClick={() => setPanel({ kind: 'chronicle' })}>Omens</button>
+          )}
         </div>
-        {me.ready && !selected && (
-          <div style={{ position: 'absolute', left: 8, right: 8, bottom: 8, zIndex: 3 }} className="panel">
-            <div style={{ padding: 8, fontSize: 13 }}>
-              Your day is ended{me.decree ? <> and your decree waits: <i>“{me.decree}”</i></> : ''}. History leaps at 14:00 UTC.
-            </div>
-          </div>
-        )}
-        {fading && (
-          <div style={{ position: 'absolute', left: 8, right: 8, bottom: 8, zIndex: 3 }} className="panel">
-            <div style={{ padding: 8, fontSize: 13 }} className="violet">
-              Your civilization has fallen and you are fading. {me.canReturn ? 'Whisper to a wild people or ruin to return.' : `Gather 5 Remembrance (${me.remembrance} now) or dig up your own ruins to return.`}
-            </div>
-          </div>
-        )}
         {selected && !panel && (
           <div style={{ position: 'absolute', left: 8, right: 8, bottom: 8, zIndex: 4, display: 'flex', gap: 8, alignItems: 'center' }} className="panel">
             <span style={{ padding: 8, flex: 1, fontSize: 13 }}>Choose a glowing region for <b>{CARDS[selected].name}</b>.{highlight.size === 0 ? ' No valid region right now.' : ''}</span>
@@ -179,9 +203,47 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
           </div>
         )}
         {state.world.leaping && <div className="panel" style={{ position: 'absolute', top: 44, left: 8, padding: 6, fontSize: 13, zIndex: 3 }}>History is leaping forward…</div>}
+        {!panel && !selected && !fading && (() => {
+          // first day on day 1; second-day steps once a leap has been lived through
+          const step = guide < FIRST_DAY.length ? FIRST_DAY[guide] : livedALeap && guide < GUIDE_DONE ? SECOND_DAY[guide - FIRST_DAY.length] : undefined;
+          if (!step) return null;
+          return (
+            <Oracle title={step.title} text={step.text} next={step.next}
+              {...(step.wait ? { waiting: step.waiting ?? '' } : { onNext: () => advance(guide + 1) })}
+              onSkip={() => advance(GUIDE_DONE)} />
+          );
+        })()}
       </div>
 
-      <div className="tray">
+      {me.pending && !panel && (
+        <div className="pending-relic">
+          <div style={{ fontSize: 13 }}>You found <b>{me.pending.artifact.name}</b> at {me.pending.regionName}. What becomes of the ruin?</div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+            {me.day >= 2 ? (
+              <>
+                <button className="btn btn-small btn-gold" disabled={busy} onClick={() => void decide('claim')}>Claim as Shrine</button>
+                <button className="btn btn-small" disabled={busy} onClick={() => void decide('leave')}>Leave it</button>
+                <button className="btn btn-small btn-violet" disabled={busy} onClick={() => void decide('destroy')}>Destroy</button>
+              </>
+            ) : (
+              <button className="btn btn-small btn-gold" disabled={busy} onClick={() => void decide('leave')}>Keep the relic</button>
+            )}
+          </div>
+        </div>
+      )}
+      <div className="daybar">
+        <span className="left">
+          {me.ready ? <>Day ended{me.decree ? ' · your wish waits for the leap' : ''}. History leaps at 14:00 UTC.</>
+            : fading ? <>You are fading. {me.canReturn ? 'Whisper to a wild people or a ruin to return.' : `Dig up your ruins or gain ${Math.max(0, 5 - me.remembrance)} Remembrance to return.`}</>
+            : <>{playsLeft > 0 ? `${playsLeft} card${playsLeft === 1 ? '' : 's'}` : 'No cards'} · {me.digsLeft} dig{me.digsLeft === 1 ? '' : 's'} left today</>}
+        </span>
+        {!me.ready && (
+          <button className={`btn btn-small ${guide === 4 || allDone ? 'btn-gold' : ''} ${guide === 4 ? 'guide-glow' : ''}`} onClick={() => setPanel({ kind: 'endday' })}>End day</button>
+        )}
+        {me.ready && <button className="btn btn-small" onClick={() => setPanel({ kind: 'end' })}>Share</button>}
+      </div>
+
+      <div className={`tray ${guide === 2 ? 'guide-glow' : ''}`}>
         {me.hand.map((h) => {
           const def = CARDS[h.id];
           const used = me.played.includes(h.id) || playsLeft <= 0 || me.ready;
@@ -192,12 +254,66 @@ export const MainScreen = ({ state, reload }: { state: StateResponse; reload: ()
               <img className="illus" src={art.card(h.id)} alt="" draggable={false} />
               <span className="cost" style={{ color: h.cost > me.trust ? 'var(--vermilion)' : undefined }}>{h.cost}</span>
               <span className="name">{def.name}</span>
-              <span className="eff">{def.effect}<br /><i>{def.lands}</i></span>
+              <span className="eff">{def.effect}</span>
             </button>
           );
         })}
       </div>
 
+      {panel?.kind === 'menu' && (
+        <Sheet onClose={() => setPanel(null)} title={me.asc.name}>
+          <div className="muted" style={{ fontSize: 13, marginTop: -2, marginBottom: 6 }}>{me.asc.epithet}</div>
+          {([
+            { show: true, icon: 'people' as const, label: 'Your people', sub: 'Your Ascendant, people, relics and scripture', go: () => setPanel({ kind: 'me' }) },
+            { show: true, icon: 'chronicle' as const, label: 'Your story', sub: 'Everything that happened since you arrived', go: () => setPanel({ kind: 'story' }) },
+            { show: !!chron && livedALeap, icon: 'chronicle' as const, label: 'Chronicle', sub: 'What happened in the last leap', go: () => setPanel({ kind: 'chronicle' }) },
+            { show: me.day >= 2, icon: 'prophecy' as const, label: 'Prophecy', sub: me.prophecy ? `You foresaw: ${me.prophecy}` : 'Guess how far history leaps next', go: () => setPanel({ kind: 'prophecy' }) },
+            { show: !!me.champion || me.day >= 3, icon: 'old-one' as const, label: me.champion ? me.champion.name : 'Champion', sub: me.champion ? 'Your Chosen: bless and command them' : 'Raise a Chosen for your bloodline', go: () => setPanel({ kind: 'champion' }) },
+            { show: true, icon: 'library' as const, label: 'Library', sub: 'The history of the world, champions and leaderboards', go: () => setPanel({ kind: 'library', tab: 'annals' }) },
+          ]).filter((r) => r.show).map((r) => (
+            <button key={r.label} className="menu-row" onClick={r.go}>
+              <Icon name={r.icon} size={24} />
+              <span>{r.label}<small>{r.sub}</small></span>
+            </button>
+          ))}
+          {guide >= GUIDE_DONE && (
+            <button className="btn btn-ghost btn-small" style={{ marginTop: 8 }} onClick={() => { setGuide(me.day >= 2 ? FIRST_DAY.length : 0); setPanel(null); }}>Show the guide again</button>
+          )}
+        </Sheet>
+      )}
+      {panel?.kind === 'envoy-offer' && (() => {
+        const o = me.envoys.find((e) => e.id === panel.id);
+        if (!o) return <Sheet onClose={() => setPanel(null)} title="The envoy has gone"><div className="muted">They left before you answered.</div></Sheet>;
+        const answer = async (accept: boolean) => {
+          setBusy(true);
+          try {
+            toast(await post<string>('/api/envoy', { id: o.id, accept }));
+            setPanel(null);
+            await reload();
+          } catch (e) {
+            toast((e as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        };
+        return (
+          <Sheet onClose={() => setPanel(null)} title={`An envoy from ${o.from}`}>
+            <div className="muted" style={{ fontSize: 13 }}>{o.from}, {o.fromTitle} · a neighbouring kingdom</div>
+            <div style={{ fontSize: 15, margin: '10px 0' }}>{o.text}</div>
+            <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+              {o.leapsLeft > 0 ? `They will wait ${o.leapsLeft} more day${o.leapsLeft === 1 ? '' : 's'}.` : 'They leave at the next leap.'}
+              {o.kind === 'tribute' ? ' Ignoring them counts as refusing.' : ''}
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-gold" disabled={busy || me.ready || o.cost > me.trust} onClick={() => answer(true)}>{o.acceptLabel}</button>
+              <button className="btn" disabled={busy || me.ready} onClick={() => answer(false)}>{o.refuseLabel}</button>
+            </div>
+            {o.cost > me.trust && <div className="violet" style={{ fontSize: 12, marginTop: 6 }}>You have only {me.trust} Trust.</div>}
+            {me.ready && <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>You have ended your day; answer tomorrow.</div>}
+          </Sheet>
+        );
+      })()}
+      {panel?.kind === 'story' && <StorySheet name={me.asc.name} onClose={() => setPanel(null)} />}
       {panel?.kind === 'chronicle' && chron && (
         <ChronicleSheet c={chron} season={state.season} me={me} onClose={closeChronicle}
           openAnnals={() => { storage.set(seenKey, '1'); setPanel({ kind: 'library', tab: 'annals' }); }} onPledged={() => void reload()} />

@@ -5,7 +5,7 @@ import { headlines, personalLine } from '../../shared/sim/chronicle';
 import { makeCtx, runLeap } from '../../shared/sim/engine';
 import { generateWorld } from '../../shared/sim/map';
 import { omenText, startSeason } from '../../shared/sim/season';
-import { scaled } from '../../shared/sim/rules';
+import { civStats, scaled } from '../../shared/sim/rules';
 import { livingChampion } from '../../shared/sim/champions';
 import { narrateChronicle } from './ai';
 import { applyDecrees } from './decrees';
@@ -13,7 +13,7 @@ import type { DecreeResult } from './decrees';
 import { Rng } from '../../shared/sim/rng';
 import type { ActionCard, Artifact, LeapResult, WorldEvent, WorldState } from '../../shared/sim/types';
 import type { ChronicleView, ChroniclePostData } from '../../shared/api';
-import { K, appendLog, getSalt, loadWorld, mutateWorld, numMap, pushInbox, saveArtifacts } from './store';
+import { K, appendLog, appendStory, getSalt, loadWorld, mutateWorld, numMap, pushInbox, saveArtifacts } from './store';
 
 const SEED_LEAPS = 45;
 
@@ -81,16 +81,37 @@ export const topScripture = async (w: WorldState): Promise<{ text: string; by: s
   return { text: asc.scripture, by: asc.name, ascId: asc.id };
 };
 
-export const runDailyLeap = async (opts: { post: boolean } = { post: true }): Promise<LeapResult | null> => {
-  const before = await loadWorld();
-  if (!before) return null;
-  const n = before.leap + 1;
-  const got = await redis.set(K.lock(n), String(Date.now()), { nx: true, expiration: new Date(Date.now() + 6 * 3600_000) });
+export const runDailyLeap = async (opts: { post: boolean; leap?: number } = { post: true }): Promise<LeapResult | null> => {
+  // Close player writes first, so nothing commits between reading the world and the leap's commit.
+  const peek = await loadWorld();
+  if (!peek) return null;
+  if (opts.leap !== undefined && peek.leap >= opts.leap) {
+    console.log(`leap ${opts.leap} already done`);
+    return null;
+  }
+  const n = peek.leap + 1;
+  // Short lock: if the platform kills this run, the watchdog below can try again.
+  const got = await redis.set(K.lock(n), String(Date.now()), { nx: true, expiration: new Date(Date.now() + 15 * 60_000) });
   if (!got) {
     console.log(`leap ${n} already running or done`);
     return null;
   }
   await redis.set(K.leaping, '1', { expiration: new Date(Date.now() + 5 * 60_000) });
+  // Watchdog: a retry for this same leap number, which does nothing if the leap succeeds.
+  try {
+    await scheduler.runJob({ name: 'leap-retry', data: { leap: n }, runAt: new Date(Date.now() + 20 * 60_000) });
+  } catch (e) {
+    console.warn('could not schedule the leap watchdog', e);
+  }
+  // Let any player write that started just before the lock finish, then read the world.
+  await new Promise((r) => setTimeout(r, 300));
+  const beforeRaw = await redis.get(K.world);
+  if (!beforeRaw) return null;
+  const before = JSON.parse(beforeRaw) as WorldState;
+  if (before.leap + 1 !== n) {
+    await redis.del(K.leaping);
+    return null;
+  }
   try {
     const salt = await getSalt();
     const [trust, rem, rawActions, prophecies] = await Promise.all([
@@ -154,24 +175,40 @@ export const runDailyLeap = async (opts: { post: boolean } = { post: true }): Pr
     const heads = headlines(result.events);
     const omens = omenText(w, w.season?.day ?? 0);
     // Optional AI narration of the day; the templates stand if it is off or fails.
-    const told = await narrateChronicle(headlines(result.events, 8), result.leapName, result.years);
+    // Narration is optional: never let it fail the leap. Usernames are never sent to the AI.
+    let told: Awaited<ReturnType<typeof narrateChronicle>> = null;
+    try {
+      told = await narrateChronicle(headlines(result.events, 8).map((h) => h.replace(/\bu\/[\w-]+/g, 'an Ascendant')), result.leapName, result.years);
+    } catch (e) {
+      console.warn('narration failed; using the templates', e);
+    }
     const title = told ? `Year ${w.year.toLocaleString('en-US')}: ${told.title} (${result.leapName}, ${result.years} years)` : result.title;
     const chronicle: ChronicleView = {
       leap: n, year: w.year, years: result.years, leapName: result.leapName, title,
       headlines: told ? told.headlines : heads.length ? heads : ['The world turned quietly.'], personal: null,
       scripture: scripture ? { text: scripture.text, by: scripture.by } : null, omens,
     };
+    // Per-player before/after of this leap, for the daily summary on the post.
+    const summary: Record<string, string> = {};
+    for (const asc of Object.values(w.ascendants)) {
+      if (asc.isBot) continue;
+      const b = civStats(before, asc.id);
+      const a = civStats(w, asc.id);
+      summary[asc.id] = JSON.stringify({ peopleBefore: Math.round(b.people * 10) / 10, peopleAfter: Math.round(a.people * 10) / 10, landsBefore: b.regions, landsAfter: a.regions, fell: before.ascendants[asc.id]?.status !== 'fading' && w.ascendants[asc.id]?.status === 'fading' });
+    }
     const personal: Record<string, string> = {};
     for (const asc of Object.values(w.ascendants)) {
       if (asc.isBot) continue;
       const d = decreeResults[asc.id];
-      personal[asc.id] = d ? `${d.story} ${personalLine(result.events, asc.id, w)}` : personalLine(result.events, asc.id, w);
+      // The decree's own story is shown in its own box; this line is only what happened to the people.
+      personal[asc.id] = personalLine(result.events, asc.id, w);
+      void d;
     }
 
     // Commit everything at once, guarded against a concurrent writer.
     const tx = await redis.watch(K.world);
-    const cur = await loadWorld();
-    if (!cur || cur.leap !== before.leap) throw new Error('world changed during leap');
+    // Refuse to overwrite any change made to the world since it was read (the retry will redo the leap).
+    if ((await redis.get(K.world)) !== beforeRaw) throw new Error('world changed during leap');
     await tx.multi();
     await tx.set(K.world, JSON.stringify(w));
     for (const [k, v] of Object.entries(result.trustDelta)) if (Math.round(v)) await tx.hIncrBy(K.trust, k, Math.round(v));
@@ -183,6 +220,7 @@ export const runDailyLeap = async (opts: { post: boolean } = { post: true }): Pr
     }
     await tx.set(K.chronicle(n), JSON.stringify(chronicle));
     if (Object.keys(personal).length) await tx.hSet(K.personal(n), personal);
+    if (Object.keys(summary).length) await tx.hSet(K.summary(n), summary);
     if (Object.keys(decreeResults).length) {
       const map: Record<string, string> = {};
       for (const [k, v] of Object.entries(decreeResults)) map[k] = JSON.stringify(v);
@@ -195,6 +233,15 @@ export const runDailyLeap = async (opts: { post: boolean } = { post: true }): Pr
     // Non-critical follow-ups (logs, notifications, shards to reliquaries).
     await writeHistory(w, result.events, LIVE_BASE + n * 1000, `— ${title} —`);
     for (const m of result.inbox) await pushInbox(m.asc, m.text);
+    // Each player's own history: what this leap meant for them.
+    for (const asc of Object.values(w.ascendants)) {
+      if (asc.isBot || !asc.userId) continue;
+      const d = decreeResults[asc.id];
+      const lines = [`Year ${w.year.toLocaleString('en-US')} · ${result.leapName} (${result.years} years) · ${title.replace(/^Year [^:]*:\s*/, '').replace(/\s*\([^)]*\)$/, '')}`];
+      if (d) lines.push(`Your wish: “${d.decree}”. ${d.story} ${d.outcome}`);
+      lines.push(personalLine(result.events, asc.id, w));
+      await appendStory(asc.id, lines);
+    }
     for (const a of result.newArtifacts) if (a.foundBy) await redis.zAdd(K.reliquary(a.foundBy), { score: Date.now(), member: a.id });
     for (const [ascId, right] of Object.entries(prophecyOutcome)) {
       const userId = w.ascendants[ascId]?.userId;
@@ -208,7 +255,7 @@ export const runDailyLeap = async (opts: { post: boolean } = { post: true }): Pr
     await redis.expire(K.actions(n), 7 * 86400);
     await redis.expire(K.prophecy(n), 7 * 86400);
     await redis.del(K.extra(n));
-    for (const k of [K.decrees(n), K.ready(n), K.decreeResults(n)]) await redis.expire(k, 14 * 86400);
+    for (const k of [K.decrees(n), K.ready(n), K.decreeResults(n), K.summary(n)]) await redis.expire(k, 14 * 86400);
     if (opts.post) await publishChronicle(w, chronicle);
     return result;
   } catch (e) {
@@ -219,7 +266,7 @@ export const runDailyLeap = async (opts: { post: boolean } = { post: true }): Pr
       const tries = await redis.incrBy(`ff:leap-retries:${n}`, 1);
       if (tries <= 5) {
         try {
-          await scheduler.runJob({ name: 'leap-retry', runAt: new Date(Date.now() + 120_000) });
+          await scheduler.runJob({ name: 'leap-retry', data: { leap: n }, runAt: new Date(Date.now() + 120_000) });
           console.error(`leap ${n} failed (attempt ${tries}); retrying in 2 minutes`, e);
         } catch (se) {
           console.error('could not schedule leap retry', se);

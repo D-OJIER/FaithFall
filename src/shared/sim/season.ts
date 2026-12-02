@@ -180,11 +180,7 @@ export const seasonAfterLeap = (c: Ctx, input: LeapInput) => {
   if (input.slayer && !s.slayer) s.slayer = input.slayer;
 
   if (s.awake) {
-    s.hp += 3 * hollowed;
-    // attack regions bordering the Hollowed area (or the lair)
-    const front = w.regions.filter((r) => r.owner !== HOLLOW && r.owner !== WASTE
-      && neighbours(w.regions, r.id).some((n) => w.regions[n]!.owner === HOLLOW || n === s.lair));
-    for (const r of c.rng.shuffle(front).slice(0, 2)) if (!r.ward) r.corruption = Math.min(100, r.corruption + 20);
+    // Death is checked before the Evil One regrows: damage dealt in this leap counts.
     if (s.hp <= 0 && s.lairFound) {
       s.outcome = 'won';
       s.phase = 'aftermath';
@@ -208,6 +204,11 @@ export const seasonAfterLeap = (c: Ctx, input: LeapInput) => {
       });
       return;
     }
+    s.hp += 3 * hollowed;
+    // attack regions bordering the Hollowed area (or the lair)
+    const front = w.regions.filter((r) => r.owner !== HOLLOW && r.owner !== WASTE
+      && neighbours(w.regions, r.id).some((n) => w.regions[n]!.owner === HOLLOW || n === s.lair));
+    for (const r of c.rng.shuffle(front).slice(0, 2)) if (!r.ward) r.corruption = Math.min(100, r.corruption + 20);
   }
 
   s.day++;

@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import type { UiResponse } from '@devvit/web/shared';
-import { context } from '@devvit/web/server';
+import { context, redis } from '@devvit/web/server';
 import { beginSeason, initWorld, publishChronicle, runDailyLeap } from '../core/leap';
-import { loadWorld } from '../core/store';
+import { K, loadWorld } from '../core/store';
 import { loadChronicle } from '../core/view';
 
 export const menu = new Hono();
@@ -53,3 +53,33 @@ menu.post('/reset-world', async (c) => {
     },
   });
 });
+
+menu.post('/ai-settings', async (c) => {
+  const [key, models] = await Promise.all([redis.get(K.aiKey), redis.get(K.aiModels)]);
+  return c.json<UiResponse>({
+    showForm: {
+      name: 'aiForm',
+      form: {
+        title: 'Faithfall AI (OpenRouter, free models only)',
+        description: `AI is used only at time-skips and the tutorial's first decree. Status: ${key ? 'a key is set' : 'no key (rule-based fallbacks are used)'}.`,
+        acceptLabel: 'Save',
+        fields: [
+          { name: 'key', label: 'OpenRouter API key', type: 'string', helpText: 'Starts with sk-or-. Leave empty to keep the current key; type OFF to remove it. Only moderators see this form, and the saved key is never shown again.' },
+          { name: 'models', label: 'Free models (optional)', type: 'string', defaultValue: models ?? '', helpText: 'Comma-separated ids ending in :free, best first. Empty = discover the current free models automatically.' },
+        ],
+      },
+    },
+  });
+});
+
+menu.post('/wipe', async (c) => c.json<UiResponse>({
+  showForm: {
+    name: 'wipeForm',
+    form: {
+      title: 'Wipe ALL Faithfall data (testing)',
+      description: 'Deletes every player, tutorial, champion, Book, Chronicle, decree and score, then seeds a fresh world. The AI key is kept. Old Chronicle posts stay on Reddit but show stale data. This cannot be undone.',
+      acceptLabel: 'Wipe everything',
+      fields: [{ name: 'confirm', label: 'Type WIPE to confirm', type: 'string', required: true }],
+    },
+  },
+}));

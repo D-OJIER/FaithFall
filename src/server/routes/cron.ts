@@ -7,7 +7,11 @@ export const cron = new Hono();
 // One-off retry scheduled by a failed leap (see runDailyLeap).
 cron.post('/leap-retry', async (c) => {
   try {
-    const r = await runDailyLeap({ post: true });
+    // Only retry the leap it was scheduled for; if that leap already happened, do nothing.
+    const body = await c.req.json<{ data?: { leap?: number } }>().catch(() => ({ data: undefined }));
+    const leap = typeof body.data?.leap === 'number' ? body.data.leap : undefined;
+    if (leap === undefined) return c.json({});
+    const r = await runDailyLeap({ post: true, leap });
     console.log(r ? `leap retry ${r.world.leap}: ${r.years} years` : 'leap retry skipped');
   } catch (e) {
     console.error('leap retry failed', e);

@@ -8,15 +8,18 @@ import { discoverLair, discoverSource, makeArtifact, makeCtx, returnAscendant, r
 import { canSettle, foundCiv, hexDistance, neighbours, newAscendant, raiseRing } from '../../shared/sim/map';
 import { headlines, mythLine } from '../../shared/sim/chronicle';
 import { livingChampion, publicChampion, raiseChampion } from '../../shared/sim/champions';
+import { draftOffer, nearestOldOne, offersOf } from '../../shared/sim/diplomacy';
 import type { PublicChampion } from '../../shared/sim/champions';
 import { Rng, hashStr } from '../../shared/sim/rng';
 import { cardCost, civStats, dayOf, isAscOwner, ownedRegions, scaled, touchesOwn, unlockedCards, weightOf } from '../../shared/sim/rules';
 import type { ActionCard, Artifact, CardId, Domain, LeapName, WorldState } from '../../shared/sim/types';
 import { HOLLOW, RUIN, WASTE, WILD } from '../../shared/sim/types';
 import type { CivSnapshot, CradleView, DigResult, FirstLeapView, PlayerRecord } from '../../shared/api';
-import { interpretFirstDecree } from './ai';
+import { aiEnabled, interpretFirstDecree } from './ai';
+import { applyChoice, interludeFor, titleFromChoices } from './interludes';
+import type { CradleChoice, Founder, Interlude } from './interludes';
 import {
-  GameError, K, appendLog, assertNotLeaping, getArtifacts, getNum, getSalt, loadPlayer, loadWorld, mutateWorld,
+  GameError, K, appendLog, appendStory, assertNotLeaping, getArtifacts, getNum, getSalt, loadPlayer, loadWorld, mutateWorld,
   pushInbox, saveArtifacts, savePlayer, spendTrust,
 } from './store';
 import { publicAsc, publicRegion, rollDay } from './view';
@@ -38,6 +41,7 @@ export const getOrCreatePlayer = async (s: Session): Promise<PlayerRecord> => {
     day: -1, hand: [], played: [], digs: 3, streak: 0, lastPlayedLeap: -1, prophecyStreak: 0, pending: null, joinedAt: Date.now(),
   };
   await savePlayer(s.userId, fresh);
+  await redis.zAdd(K.users, { score: Date.now(), member: s.userId });
   return fresh;
 };
 
@@ -90,7 +94,10 @@ export const draw = async (s: Session, redraw: boolean) => {
   return p;
 };
 
-type CradleState = { world: WorldState; stage: number; relic: Artifact | null; rarity: string; firstLeap?: FirstLeapView };
+type CradleState = {
+  world: WorldState; stage: number; relic: Artifact | null; rarity: string; firstLeap?: FirstLeapView;
+  interlude?: Interlude | null; choices?: CradleChoice[]; founder?: Founder | null;
+};
 
 const loadCradle = async (userId: string): Promise<CradleState | null> => {
   const raw = await redis.get(K.cradle(userId));
@@ -104,8 +111,9 @@ export const choose = async (s: Session, body: { card: number; domain: Domain; n
   if (!card) throw new GameError('Pick one of your seven cards.');
   if (!DOMAIN_IDS.includes(body.domain)) throw new GameError('Pick a domain.');
   const name = cleanText(body.name ?? '', 24);
-  const epithet = cleanText(body.epithet ?? '', 48);
-  if (!name || !epithet) throw new GameError('That name cannot be used. Try another.');
+  // The title is earned in the Cradle; until then every Ascendant is "the Unproven".
+  const epithet = 'the Unproven';
+  if (!name) throw new GameError('That name cannot be used. Try another.');
   const world = createCradle(s.userId, card.species, body.domain, name, epithet);
   const asc = world.ascendants[`p:${s.userId}`]!;
   asc.username = s.username;
@@ -143,7 +151,15 @@ export const cradleView = async (s: Session): Promise<CradleView | null> => {
   const w = c.world;
   const asc = Object.values(w.ascendants)[0]!;
   const home = w.regions[0]!;
-  const shared = c.stage >= 5 ? await loadWorld() : null;
+  let shared = c.stage >= 5 ? await loadWorld() : null;
+  // Never leave a new Ascendant with nowhere to land: open new land if none suits them.
+  if (shared && landingsFor(shared, c).length === 0) {
+    await mutateWorld((mw) => {
+      if (landingsFor(mw, c).length === 0) raiseRing(mw, new Rng(`ring:${mw.regions.length}:${s.userId}`));
+      return true;
+    }).catch((e: unknown) => console.warn('could not raise new landings', e));
+    shared = await loadWorld();
+  }
   return {
     stage: c.stage,
     regions: w.regions.map((r) => publicRegion(w, r, asc.id)),
@@ -154,7 +170,29 @@ export const cradleView = async (s: Session): Promise<CradleView | null> => {
     year: w.year,
     landings: shared ? landingsFor(shared, c) : [],
     firstLeap: c.firstLeap ?? null,
+    interlude: c.interlude ? { id: c.interlude.id, title: c.interlude.title, story: c.interlude.story, options: c.interlude.options.map(({ id, label, hint }) => ({ id, label, hint })) } : null,
+    founder: c.founder ?? null,
+    aiEnabled: await aiEnabled(),
   };
+};
+
+/** Answer the interlude that followed a Cradle step. */
+export const cradleChoose = async (s: Session, optionId: string) => {
+  const c = await loadCradle(s.userId);
+  if (!c?.interlude) throw new GameError('There is nothing to choose right now.');
+  const opt = c.interlude.options.find((o) => o.id === optionId);
+  if (!opt) throw new GameError('Choose one of the paths.');
+  const asc = Object.values(c.world.ascendants)[0]!;
+  applyChoice(c.world, asc.id, opt);
+  if (c.interlude.id === 'feast') {
+    const [name, epithet] = [opt.label.split(' ')[0]!, opt.label.split(' ').slice(1).join(' ')];
+    c.founder = { name, epithet };
+  }
+  c.choices = [...(c.choices ?? []), { interlude: c.interlude.id, option: opt.id, label: opt.label, virtue: opt.virtue }];
+  await appendStory(asc.id, [`${c.interlude.title}. ${c.interlude.story} You chose: ${opt.label}.`]);
+  c.interlude = null;
+  await redis.set(K.cradle(s.userId), JSON.stringify(c));
+  return { chosen: opt.label };
 };
 
 const snapshot = (w: WorldState, ascId: string): CivSnapshot => {
@@ -168,6 +206,7 @@ const snapshot = (w: WorldState, ascId: string): CivSnapshot => {
 export const cradleStep = async (s: Session, beat: string, decree = '') => {
   const c = await loadCradle(s.userId);
   if (!c) throw new GameError('You are not in the Cradle.');
+  if (c.interlude) throw new GameError('Your people are waiting for your choice.');
   const w = c.world;
   const asc = Object.values(w.ascendants)[0]!;
   const step = (actions: ActionCard[], years: number) => {
@@ -178,6 +217,7 @@ export const cradleStep = async (s: Session, beat: string, decree = '') => {
   if (beat === 'bless' && c.stage === 0) {
     step([{ ascendantId: asc.id, card: 'bless', target: 0 }], 5);
     c.stage = 1;
+    c.interlude = interludeFor('bless', c.world, asc.id, s.userId, { founder: c.founder ?? null, relicName: c.relic?.name ?? null });
   } else if (beat === 'dig' && c.stage === 1) {
     // The Cradle's ruin always holds a relic of a fallen Old One.
     const shared = await requireWorld();
@@ -198,14 +238,17 @@ export const cradleStep = async (s: Session, beat: string, decree = '') => {
     await redis.hIncrBy(K.trust, old.id, 5);
     await redis.hIncrBy(K.rem, old.id, 1);
     c.stage = 2;
+    c.interlude = interludeFor('dig', c.world, asc.id, s.userId, { founder: c.founder ?? null, relicName: c.relic?.name ?? null });
   } else if (beat === 'whisper' && c.stage === 2) {
     step([{ ascendantId: asc.id, card: 'whisper', target: CRADLE_WILD }], 25);
     c.world.regions[CRADLE_DARK]!.corruption = 70;
     c.stage = 3;
+    c.interlude = interludeFor('whisper', c.world, asc.id, s.userId, { founder: c.founder ?? null, relicName: c.relic?.name ?? null });
   } else if (beat === 'ward' && c.stage === 3) {
     step([{ ascendantId: asc.id, card: 'ward', target: 0 }], 5);
     c.world.regions[CRADLE_DARK]!.corruption = 45;
     c.stage = 4;
+    c.interlude = interludeFor('ward', c.world, asc.id, s.userId, { founder: c.founder ?? null, relicName: c.relic?.name ?? null });
   } else if (beat === 'century' && c.stage === 4) {
     // The mandatory first decree, then the first time-skip: a century passes so the new Ascendant
     // sees the consequences of their words before entering the shared world.
@@ -213,7 +256,15 @@ export const cradleStep = async (s: Session, beat: string, decree = '') => {
     if (!words || words.replace(/[^a-z]/gi, '').length < 8) throw new GameError('Your people await your first decree. Speak at least a few words (no rude words).');
     const before = snapshot(c.world, asc.id);
     const shared = await requireWorld();
-    const fd = await interpretFirstDecree(words, { peopleName: asc.civName, species: SPECIES[asc.species].name, domain: asc.domain });
+    const choices = c.choices ?? [];
+    const fd = await interpretFirstDecree(words, {
+      peopleName: asc.civName, species: SPECIES[asc.species].name, domain: asc.domain,
+      story: {
+        name: asc.name, founder: c.founder ? `${c.founder.name} ${c.founder.epithet}` : null, relic: c.relic?.name ?? null,
+        choices: choices.map((ch) => ch.label), fallbackTitle: titleFromChoices(choices, `title:${s.userId}`),
+      },
+    });
+    const title = cleanText(fd.title, 40) ?? titleFromChoices(choices, `title:${s.userId}`);
     // Legacy names are unique across the world.
     const taken = new Set(Object.values(shared.ascendants).map((a) => a.legacy?.name.toLowerCase()).filter((n): n is string => !!n));
     const legacy = { ...fd.legacy };
@@ -222,6 +273,7 @@ export const cradleStep = async (s: Session, beat: string, decree = '') => {
     const r = step([], FIRST_LEAP_YEARS);
     const live = c.world.ascendants[asc.id]!;
     live.legacy = legacy;
+    live.epithet = title;
     const after = snapshot(c.world, asc.id);
     // A champion the decree asked for is raised as the century closes, in their prime.
     let champion: PublicChampion | null = null;
@@ -233,8 +285,12 @@ export const cradleStep = async (s: Session, beat: string, decree = '') => {
     }
     c.firstLeap = {
       years: FIRST_LEAP_YEARS, decree: words, story: fd.story, legacy, legacyText: LEGACIES[legacy.effect].text, source: fd.source,
-      before, after, headlines: headlines(r.events, 3), champion,
+      before, after, headlines: headlines(r.events, 3), champion, title,
     };
+    await appendStory(asc.id, [
+      `Your first decree: “${words}”. ${fd.story}`,
+      `A hundred years passed. Your people became known as ${legacy.name}, and you as ${asc.name}, ${title}.${champion ? ` They raised a Chosen: ${champion.name}.` : ''}`,
+    ]);
     c.stage = 5;
   } else {
     throw new GameError('That is not the next step.');
@@ -251,7 +307,20 @@ export const ascend = async (s: Session, regionId: number, scripture: string) =>
   const ascId = `p:${s.userId}`;
   const cAsc = c.world.ascendants[ascId]!;
   const salt = await getSalt();
+  const existing = (await loadWorld())?.ascendants[ascId];
+  if (existing?.userId === s.userId) {
+    // A previous attempt already placed them in the world: just finish joining.
+    p.stage = 'joined';
+    p.ascId = ascId;
+    p.day = -1;
+    p.guide = 0;
+    await savePlayer(s.userId, p);
+    await redis.del(K.cradle(s.userId));
+    return;
+  }
   const outcome = await mutateWorld((w) => {
+    // An anonymised Ascendant from a previous life keeps its history under a new id.
+    if (w.ascendants[ascId] && !w.ascendants[ascId]!.userId) retireAscendant(w, ascId);
     if (w.ascendants[ascId]) throw new GameError('You have already ascended.');
     let reg = w.regions[regionId];
     if (!reg || !reg.landing || !canSettle(cAsc.species, reg.terrain, cAsc.domain === 'sea')) {
@@ -268,6 +337,13 @@ export const ascend = async (s: Session, regionId: number, scripture: string) =>
     foundCiv(w, asc, reg, 3, rng);
     reg.foodCap = RARITY_START[c.rarity as keyof typeof RARITY_START]?.foodCap ?? 100;
     reg.food = Math.min(reg.foodCap, 60);
+    // The nearest Old One sends an envoy to greet (or test) the newcomer.
+    const neighbour = nearestOldOne(w, ascId, 8);
+    if (neighbour) {
+      const o = draftOffer(w, neighbour, asc, new Rng(`${salt}:welcome:${ascId}`), w.leap);
+      o.expires = w.leap + 3;
+      offersOf(w)[o.id] = o;
+    }
     // The champion raised by the first decree comes with their people.
     const cradleChamp = livingChampion(c.world, ascId);
     if (cradleChamp) {
@@ -309,10 +385,12 @@ export const ascend = async (s: Session, regionId: number, scripture: string) =>
     await appendLog(K.book(civId), [...first, `Year ${outcome.year.toLocaleString('en-US')}. ${line1}`], 100_000_000 + outcome.leap * 1000);
   }
   await redis.zAdd(K.extra(outcome.leap + 1), { score: 5, member: line1 });
+  await appendStory(ascId, [`Year ${outcome.year.toLocaleString('en-US')}. Your people left the Cradle and settled ${outcome.region}, among the other Ascendants of the world.`]);
   await redis.zIncrBy(K.scripture, ascId, 0);
   p.stage = 'joined';
   p.ascId = ascId;
   p.day = -1;
+  p.guide = 0;
   await savePlayer(s.userId, p);
   await redis.del(K.cradle(s.userId));
   await pushInbox(ascId, `Welcome, ${outcome.asc.name}. For 3 days no one can Smite or raid your lands.`);
@@ -465,6 +543,7 @@ export const dig = async (s: Session, regionId: number): Promise<DigResult> => {
 
   const needWorld = mayDiscover || (result.homecoming && asc.status === 'fading') || found?.power === 'shard';
   if (needWorld) {
+    // If the world is busy, the find still counts; only the discovery/homecoming effect waits.
     const lines = await mutateWorld((mw) => {
       const ctx = makeCtx(mw, `${salt}:digw:${asc.id}:${w.leap}`);
       const me = mw.ascendants[asc.id]!;
@@ -489,6 +568,9 @@ export const dig = async (s: Session, regionId: number): Promise<DigResult> => {
           for (const [k, v] of Object.entries(ctx.trustDelta)) if (Math.round(v)) await tx.hIncrBy(K.trust, k, Math.round(v));
         },
       };
+    }).catch((e: unknown) => {
+      console.warn('dig world update skipped', e);
+      return [] as string[];
     });
     for (const l of lines) await redis.zAdd(K.extra(w.leap + 1), { score: 10, member: l });
     if (lines.length) await appendLog(K.annals, lines, 100_000_000 + w.leap * 1000 + 500);
@@ -499,6 +581,7 @@ export const dig = async (s: Session, regionId: number): Promise<DigResult> => {
 };
 
 export const resolveDiscovery = async (s: Session, choice: 'claim' | 'destroy' | 'leave') => {
+  await assertNotLeaping();
   const { w, p, asc } = await requireJoined(s);
   if (!p.pending) throw new GameError('There is nothing to decide.');
   const { regionId, artifactId } = p.pending;
@@ -506,20 +589,17 @@ export const resolveDiscovery = async (s: Session, choice: 'claim' | 'destroy' |
   const layer = reg.ruinLayers.find((l) => l.artifacts.includes(artifactId));
   let msg = 'You leave the ruin open for others to find.';
   if (choice === 'claim') {
-    if (asc.shrines.length >= 3) throw new GameError('You already hold 3 Shrines.');
+    if (reg.owner !== RUIN) throw new GameError('Only ruins can become Shrines. Leave it or destroy it.');
     await mutateWorld((mw) => {
       const me = mw.ascendants[asc.id]!;
+      if (me.shrines.length >= 3 && !me.shrines.includes(regionId)) throw new GameError('You already hold 3 Shrines.');
       if (!me.shrines.includes(regionId)) me.shrines.push(regionId);
       return true;
     });
     msg = `${reg.name} is now your Shrine: +${scaled(w, asc.id, 2)} Trust a day while you hold it.`;
   } else if (choice === 'destroy') {
     const gain = scaled(w, asc.id, 20);
-    const arts = layer ? await getArtifacts(layer.artifacts) : [];
-    for (const a of arts) if (a.id !== artifactId) a.destroyed = true;
-    await saveArtifacts(arts.filter((a) => a.id !== artifactId));
-    await redis.hIncrBy(K.trust, asc.id, gain);
-    if (layer && layer.builder !== asc.id) await redis.hIncrBy(K.trust, layer.builder, 10);
+    // The world change comes first: if it fails, nothing is paid and the choice stays open.
     await mutateWorld((mw) => {
       const me = mw.ascendants[asc.id]!;
       me.defiledUntil = mw.leap + 7;
@@ -530,6 +610,13 @@ export const resolveDiscovery = async (s: Session, choice: 'claim' | 'destroy' |
       }
       return true;
     });
+    const arts = layer ? await getArtifacts(layer.artifacts) : [];
+    for (const a of arts) if (a.id !== artifactId) a.destroyed = true;
+    await saveArtifacts(arts.filter((a) => a.id !== artifactId));
+    p.pending = null;
+    await savePlayer(s.userId, p);
+    await redis.hIncrBy(K.trust, asc.id, gain);
+    if (layer && layer.builder !== asc.id) await redis.hIncrBy(K.trust, layer.builder, 10);
     const line = `${asc.name} the Defiler destroyed the ruins of ${layer?.civName ?? 'a forgotten people'} at ${reg.name}.`;
     await redis.zAdd(K.extra(w.leap + 1), { score: 6, member: line });
     await appendLog(K.annals, [line], 100_000_000 + w.leap * 1000 + 600);
@@ -542,6 +629,7 @@ export const resolveDiscovery = async (s: Session, choice: 'claim' | 'destroy' |
 };
 
 export const prophesy = async (s: Session, guess: LeapName) => {
+  await assertNotLeaping();
   const { w, p, asc } = await requireJoined(s);
   if (!LEAPS.some((l) => l.name === guess)) throw new GameError('Choose a leap.');
   const ok = await redis.hSetNX(K.prophecy(w.leap + 1), asc.id, guess);
@@ -575,7 +663,13 @@ export const pledge = async (s: Session, amount: number) => {
   const { w, asc } = await requireJoined(s);
   const sea = w.season;
   if (!sea || !sea.awake || !sea.lairFound || sea.outcome) throw new GameError('There is no Evil One to fight yet.');
-  const amt = Math.floor(amount);
+  await assertNotLeaping();
+  const weightNow = Math.max(1, weightOf(w, asc.id));
+  const pendingNow = Number((await redis.get(K.pledge(sea.id))) ?? 0);
+  const remaining = Math.max(0, sea.hp - pendingNow);
+  if (remaining <= 0) throw new GameError('The Evil One is already broken; it falls at the next leap.');
+  // Never take more than it takes to finish the Evil One.
+  const amt = Math.min(Math.floor(amount), Math.ceil(remaining * weightNow));
   if (!(amt >= 1)) throw new GameError('Pledge at least 1 Trust.');
   if (!(await spendTrust(asc.id, amt))) throw new GameError('You do not have that much Trust.');
   const weight = Math.max(1, weightOf(w, asc.id));
@@ -616,23 +710,45 @@ export const myth = async (s: Session) => {
   return mythLine(w, asc.id, `${w.leap}:${asc.id}`);
 };
 
-/** Delete a player's personal data. Their Ascendant stays in history, anonymised. */
+/**
+ * Move an Ascendant to a new, anonymous id everywhere in the world, so the old id can be used again.
+ * Their people, ruins, champions and history stay; only the link to the Reddit account is gone.
+ */
+export const retireAscendant = (w: WorldState, oldId: string) => {
+  const a = w.ascendants[oldId];
+  if (!a) return null;
+  const newId = `p:gone:${hashStr(oldId + w.leap + w.seq++).toString(36)}`;
+  delete w.ascendants[oldId];
+  a.id = newId;
+  a.userId = null;
+  a.username = null;
+  w.ascendants[newId] = a;
+  for (const r of w.regions) {
+    if (r.owner === oldId) r.owner = newId;
+    for (const l of r.ruinLayers) if (l.builder === oldId) l.builder = newId;
+    if (r.conversion[oldId] !== undefined) { r.conversion[newId] = r.conversion[oldId]!; delete r.conversion[oldId]; }
+    if (r.revealedBy === oldId) r.revealedBy = newId;
+    if (r.namedBy === oldId) r.namedBy = newId;
+  }
+  for (const ch of Object.values(w.champions ?? {})) if (ch.ascendantId === oldId) ch.ascendantId = newId;
+  for (const civ of Object.values(w.civs)) if (civ.ascendantId === oldId) civ.ascendantId = newId;
+  for (const [id, o] of Object.entries(w.offers ?? {})) if (o.to === oldId || o.from === oldId) delete w.offers![id];
+  for (const other of Object.values(w.ascendants)) {
+    if (other.memory[oldId] !== undefined) { other.memory[newId] = other.memory[oldId]!; delete other.memory[oldId]; }
+    if (other.allies?.includes(oldId)) other.allies = other.allies.map((x) => (x === oldId ? newId : x));
+  }
+  return newId;
+};
+
+/** Delete a player's personal data. Their Ascendant stays in history, anonymised under a new id. */
 export const forgetMe = async (s: Session) => {
   const p = await loadPlayer(s.userId);
   const ascId = p?.ascId ?? `p:${s.userId}`;
   const w = await loadWorld();
-  if (w?.ascendants[ascId]) {
-    await mutateWorld((mw) => {
-      const a = mw.ascendants[ascId];
-      if (a) {
-        a.userId = null;
-        a.username = null;
-      }
-      return true;
-    });
-  }
-  await redis.del(K.player(s.userId), K.cradle(s.userId), K.inbox(ascId));
+  if (w?.ascendants[ascId]) await mutateWorld((mw) => retireAscendant(mw, ascId));
+  await redis.del(K.player(s.userId), K.cradle(s.userId), K.inbox(ascId), K.story(ascId), K.reliquary(ascId));
   await redis.zRem(K.players, [s.userId]);
+  await redis.zRem(K.users, [s.userId]);
 };
 
 export const getUserTrust = (ascId: string) => getNum(K.trust, ascId);

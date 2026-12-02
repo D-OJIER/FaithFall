@@ -132,6 +132,10 @@ export type Ascendant = {
   shrines: number[]; // ruin region ids claimed
   /** The people's unique Legacy, born of the first decree at the end of the Cradle. */
   legacy?: Legacy;
+  /** Kingdoms sworn not to raid or smite each other. */
+  allies?: string[];
+  /** Truces bought with tribute: other ascendant id -> leap until which there is peace. */
+  truces?: Record<string, number>;
 };
 
 export type Artifact = {
@@ -207,6 +211,8 @@ export type WorldState = {
   civs: Record<string, CivRecord>;
   /** Living and dead champions of every bloodline (optional for worlds saved before bloodlines). */
   champions?: Record<string, Champion>;
+  /** Envoys from Old One kingdoms to players, waiting for an answer. */
+  offers?: Record<string, Offer>;
 };
 
 export type CivRecord = {
@@ -292,4 +298,23 @@ export type Legacy = {
   text: string; // one line of flavour
   effect: LegacyEffect;
   decree: string; // the words that made it
+};
+
+// --- Diplomacy: Old One kingdoms send envoys to players --------------------------------------
+export type OfferKind = 'tribute' | 'gift' | 'alliance' | 'knowledge' | 'trade' | 'pact';
+export type Offer = {
+  id: string;
+  from: string; // Old One ascendant id
+  to: string; // player ascendant id
+  kind: OfferKind;
+  text: string;
+  /** Trust the player pays on accepting (0 for gifts and alliances). */
+  cost: number;
+  /** Trust the player receives on accepting (trades). */
+  gain: number;
+  acceptLabel: string;
+  refuseLabel: string;
+  made: number; // leap
+  expires: number; // leap after which it lapses
+  status: 'open' | 'accepted' | 'refused' | 'lapsed';
 };
